@@ -15,7 +15,10 @@ What makes a trained policy transferable here is that three things agree:
     (training 2 ms = scene.xml's; sim_service 1 ms to tick at motor_service's 200 Hz),
     the solver iterations (10/20 on the GPU, MuJoCo's 100/50 here), and the feet's
     contact priority (1 in training, so the friction randomization acts; with the
-    feet's and the floor's parameters equal it decides nothing);
+    feet's and the floor's parameters equal it decides nothing). And, for a policy
+    trained before 2026-12-08, the hips' armature and joint damping: 0.005 / 0.01 then,
+    the measured 0.028 / 0.22 in dodo_assets since (HANDOFF 2026-12-08 (h), (i)); a
+    retrain removes it;
   * the BEHAVIOUR: tools/sim2sim.py — sim_service --scene, enable, dodo_startup's 5 s
     ramp to `home`, hold, then the policy through ZmqEnv — stands, walks, turns, and
     trips none of motor_service's protections. On the measured model `home` can't be
@@ -81,6 +84,18 @@ HOME_REASON = ("on dodo_assets' measured model `home`, the policy's default pose
                "place, but its first targets move the joints at up to 9.4 rad/s (e-stop 5.4) "
                "in the first 0.07 s; the robot's start is `stand` with a soft takeover "
                "(test_sim2sim_starts_from_stand_with_a_soft_takeover). HANDOFF 2026-12-07/08")
+
+
+# The hips' armature and joint damping were measured on 2026-12-08: each Damiao reports
+# its rotor inertia and viscous damping, x 40^2 = 0.028 kg m^2 and 0.22 Nm s/rad
+# (dodo_assets' dodo_daimao.xml; before, 0.005 and 0.01 on every joint). A policy
+# trained before that has the old values at the hips. That difference, and only that
+# one, is accepted for it (runs are named by their start time).
+HIP_JOINTS = tuple(j for j in ipc.JOINT_ORDER
+                   if fleet_config.joint_group(j) in ("hip", "upper_leg"))
+PLACEHOLDER_ARMATURE, PLACEHOLDER_DAMPING = 0.005, 0.01
+MEASURED_HIP_ARMATURE, MEASURED_HIP_DAMPING = 0.028, 0.22
+PREDATES_HIP_ARMATURE = bool(RUNS) and RUNS[-1].parent.parent.name < "2026-12-08"
 
 
 @pytest.fixture(scope="module")
@@ -200,7 +215,11 @@ class TestContract:
     def test_armature_is_the_scenes(self, contract):
         m = build_scene_model()
         for j, arm in zip(contract.joint_order, contract.armature):
-            assert arm == pytest.approx(m.dof_armature[m.joint(j).dofadr[0]]), j
+            want = m.dof_armature[m.joint(j).dofadr[0]]
+            if PREDATES_HIP_ARMATURE and j in HIP_JOINTS:   # trained before the measurement
+                assert want == pytest.approx(MEASURED_HIP_ARMATURE), j
+                want = PLACEHOLDER_ARMATURE
+            assert arm == pytest.approx(want), j
 
     def test_layout_matches_the_network_and_is_deployable(self, contract):
         pol = OnnxPolicy(str(latest()))
@@ -235,6 +254,15 @@ class TestModel:
                 for k in ("friction", "condim", "solref", "solimp"):
                     assert _diff(g[k], ground_s[k]) == [], (name, k)
                 g["priority"] = scene["geoms"][name]["priority"]
+        # ... and, for a policy trained before the hips' armature and damping were
+        # measured, the values it had there.
+        if PREDATES_HIP_ARMATURE:
+            for j in HIP_JOINTS:
+                for k, old, new in (("armature", PLACEHOLDER_ARMATURE, MEASURED_HIP_ARMATURE),
+                                    ("damping", PLACEHOLDER_DAMPING, MEASURED_HIP_DAMPING)):
+                    assert train["joints"][j][k] == pytest.approx(old), (j, k)
+                    assert scene["joints"][j][k] == pytest.approx(new), (j, k)
+                    train["joints"][j][k] = scene["joints"][j][k]
         assert _diff(train, scene) == []
 
 

@@ -28,7 +28,7 @@ git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hard
 git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
     ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 326 passed, 2 skipped, 2 xfailed (2026-12-08)
+.venv/bin/python -m pytest   # 330 passed, 2 skipped, 2 xfailed (2026-12-08)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -249,6 +249,43 @@ behind the CAD's (log 2026-12-04).
 
 ## 4. Log (newest first)
 
+### 2026-12-08 (j) — `Dodo-Flat` retrain with the measured hips: RUNNING
+- **User:** start the retrain. Only the hips' values change against the 12-07 run:
+  armature 0.028 / damping 0.22 (dodo_assets `814c0b4`) and the narrower DR of log (i).
+  Same everything else: unitree_rl_mjlab branch `dodo` (`f1d95f4`), 2048 envs, 4000
+  iterations, seed 42, default pose `home`. Not in it (still open, user's call): the
+  stance (`stand`), wider encoder bias / IMU tilt, observation delay, a speed cap.
+- Started 2026-12-08 16:21 (`python scripts/train.py Dodo-Flat --env.scene.num-envs=2048
+  --agent.max-iterations=4000`, detached): run `logs/rsl_rl/dodo_velocity/2026-12-08_16-21-21`,
+  log `logs/train_dodo_flat_20261208_162116.log`, ~1.6 s/it, ~1 h 50 min.
+- **Then:** `scripts/export_dodo.py` into `policies/dodo_velocity/`, `eval_dodo.py`,
+  `tools/sim2sim.py --pose stand` (floor; the full schedule), the test suite (a run from
+  2026-12-08 must match the scene exactly: no allowance), README/policies README.
+
+### 2026-12-08 (i) — the hips' measured damping in the model, narrower DR, unitree_rl_mjlab on the user's fork
+- **User:** use the motors' damping, the value closest to the current one; shrink the
+  randomization now that the values are surer; commit the mjlab work to the user's fork
+  (github.com/victor-hucklenbroich/unitree_rl_mjlab).
+- **Damping:** the hips' joint damping is 0.22 Nm·s/rad, the lowest of the four motors'
+  Damp × 40² (0.22–0.30; the model had the export's 0.01). In dodo_assets' URDF and MJCF
+  (both: the URDF has a damping field), `hip`/`upper_leg` only; the knees and ankles keep
+  0.01. `check_models.py` OK; PD stand unchanged (`stand` holds, also a 5 N push; `home`
+  and `straight` fall). dodo_assets `814c0b4`, pushed to `measured-mass-com` (PR #2).
+- **DR per motor group** (unitree_rl_mjlab `env_cfgs.py`; before: damping 0.005–0.05 and
+  armature ×0.5–2 on every joint): hip damping ×0.8–1.4 (0.18–0.31, the motors'
+  0.22–0.30); knee/ankle damping 0.005–0.05 (not measured, unchanged); hip armature
+  ×0.9–1.1 (0.025–0.031, measured 0.027–0.028 plus the gearbox); knee/ankle armature
+  ×0.6–1.6 (0.003–0.008, the MN4004 estimate plus pulleys). Checked on the GPU (512 envs):
+  those ranges, no NaN. `eval_dodo.py`'s DR list follows the new event names. `Dodo-Stand`
+  unchanged (S26: no joint damping, armature 0.01).
+- **unitree_rl_mjlab committed** (user): branch `dodo`, `f1d95f4`, pushed to the fork. It
+  is based on `1425b15` (mjlab 1.2.0), what the 12-07 policies were trained with. The
+  fork's `main` is 10 upstream commits ahead (mjlab 1.6.0, changes in the shared `mdp`
+  files): merging needs conflict resolution and an mjlab upgrade (not done).
+- Here: `test_mjlab_policy`'s allowance for pre-2026-12-08 policies now covers the hips'
+  damping too (0.01 → 0.22); `sim_service.py` docstring, README. Uncommitted.
+- **Next (user's call):** retrain `Dodo-Flat` with the measured hips.
+
 ### 2026-12-08 (h) — the armature is a placeholder; `damiao_probe.py --params` reads the hips' own rotor inertia
 - **User:** what is the armature based on? Shafeef suggested the real motors' values
   from their datasheets, reflected through the gearing as mjlab's G1 does
@@ -271,10 +308,56 @@ behind the CAD's (log 2026-12-04).
   written or stored): each motor's Inertia, Gr → Inertia × Gr², plus Damp, KT_Value,
   GREF, NPP, Rs, Ls (Rs/Ls vs the manual's 880 mΩ / 360 µH check the units; the
   manual gives none for Inertia). `test_damiao_probe.py`: a fake controller.
-- **Next (user):** `python3 tools/damiao_probe.py --params` with motor_service stopped,
-  values to Claude. Then (user's call) per-group armature in dodo_assets `scene.xml` and
-  unitree_rl_mjlab `dodo_constants.py` (`test_mjlab_policy` checks they match), a sim
-  check of the 12-07 gait policy with the real hip value, and a retrain.
+- **Measured (user ran `damiao_probe.py --params`):**
+
+  | motor | Inertia [kg·m²] | Gr | × Gr² = armature | Damp | × Gr² | Rs [Ω] | Ls [H] |
+  |---|---|---|---|---|---|---|---|
+  | hip_left 0x01 | 1.779e-5 | 40 | 0.0285 | 1.90e-4 | 0.30 | 0.698 | 3.27e-4 |
+  | upper_leg_left 0x02 | 1.729e-5 | 40 | 0.0277 | 1.39e-4 | 0.22 | 0.712 | 3.34e-4 |
+  | hip_right 0x05 | 1.682e-5 | 40 | 0.0269 | 1.37e-4 | 0.22 | 0.690 | 3.36e-4 |
+  | upper_leg_right 0x06 | 1.775e-5 | 40 | 0.0284 | 1.64e-4 | 0.26 | 0.704 | 3.34e-4 |
+
+  NPP 14 and Gr 40 as in the manual; Rs/Ls within 20 % / 10 % of its 880 mΩ / 360 µH:
+  SI units, so Inertia is the rotor's in kg·m². **Hip armature ≈ 0.028 kg·m²** (all four
+  within ±3 %): 5.6× the placeholder, 2.8× the top of the training range; mjlab's YAM
+  0.032 is 13 % higher. KT_Value 0 and GREF 1 are unset/default (not model data).
+  Damp is the firmware's identified viscous damping (rotor side, Nm·s/rad):
+  ×1600 = 0.22–0.30 at the joint vs the model's 0.01 (DR 0.005–0.05); less certain
+  (gearbox included or not is unknown).
+- **What it does to the hips (scene model, `stand`):** a free leg's own inertia about the
+  hip roll/pitch axis is 0.0093/0.0095 kg·m², so the real armature is 3× the leg: a
+  swinging leg is 2.6× heavier at the hip (0.037 vs 0.014 kg·m²). Under kp 150 / kd 1.5
+  its PD rings slower and longer: natural frequency 16 → 10 Hz, damping ratio
+  0.51 → 0.32 (0.37 with the motors' damping).
+- **Sim, the 12-07 gait policy with the measured hips** (sim2sim from `stand`, scratch
+  fault harness, private ports): standing 15 s — no change (tilt 9.2°, mean |joint vel|
+  0.017 → 0.016 rad/s). Full gait schedule (35 s) — still walks, tracking unchanged
+  (0.31 / 0.49 m/s at 0.3 / 0.5), but the hips work harder: hip pitch mean |vel|
+  +40 % (0.37/0.29 → 0.52/0.43 rad/s), peaks 1.95 → 3.44 rad/s (hip pitch) and
+  2.47 → 3.48 (knees), all joints' mean +19 %; still under the 5.4 e-stop, now near
+  the policy's 4.5 soft limit. Adding the motors' damping (0.26 at the joint) changes
+  little (mean +14 %). So not a fall in sim, but a sim-to-real gap the policy never
+  trained on: retrain with it.
+- **Updated everywhere (user: "update the values correspondingly in all places"):**
+  - dodo_assets (`measured-mass-com` `d97dfd9`, pushed: Atarilab/dodo_assets PR #2): the hips'
+    armature 0.028 in `dodo_daimao.xml`'s `hip`/`upper_leg` joint classes (measured
+    robot data; `scene.xml` can't set it per joint group — MuJoCo refuses a repeated
+    default class); `scene.xml`'s default 0.005 now reaches only the knees and ankles
+    (placeholder; MN4004 estimate 0.003–0.007); `check_models.py` (hips = 0.028 in the
+    MJCF only, the URDF has no armature; scene: hips measured, one value for the rest);
+    `pd_stand.py` prints the armature per joint; README. PD stand unchanged: `stand`
+    holds (also a 5 N push), `home` and `straight` fall.
+  - unitree_rl_mjlab (uncommitted, its own repo): `dodo_constants.ARMATURE` per group
+    {hip, upper_leg 0.028; lower_leg, foot 0.005}; the training robot compiles with them.
+    DR unchanged (×0.5–2 of the new values). The `Dodo-Stand` port keeps S26's 0.01 on
+    every joint, like its S26 gains (it mirrors the Isaac Lab actuator).
+  - here: `sim_service.py` docstring, README (mjlab contract's gains/limits);
+    `test_mjlab_policy`: a policy trained before 2026-12-08 may differ from the scene
+    in exactly the hips' armature (0.005 vs 0.028), nothing else.
+  - Not changed: joint damping (0.01; the motors' Damp is less certain), the S26
+    SimEnv (0.01, the Isaac Lab setup).
+- **Next (user's call):** retrain `Dodo-Flat` with the measured hips (and, with it, the
+  other open items: stance, encoder bias, IMU tilt, speed cap — log (e)).
 
 ### 2026-12-08 (g) — everything since `4ecb72c` committed on `main` (user)
 - **User:** the CAN drive was the issue (log (f)), fixed. Then: one commit on `main` for

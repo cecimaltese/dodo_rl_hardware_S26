@@ -23,7 +23,9 @@ TWO MODELS
             stand policy (policies/) and its tests need.
   --scene   dodo_assets' mjcf/scene.xml (Shafeef's): MuJoCo position actuators, i.e.
             an implicit PD with kp 150/150/50/50, kd 1.5/1.5/0.8/0.8 (hip, upper_leg,
-            knee, ankle; override with --kp/--kd), armature 0.005, keyframes `home`
+            knee, ankle; override with --kp/--kd), armature 0.028 and joint damping
+            0.22 at the hips (measured), 0.005 and 0.01 at the knees and ankles,
+            keyframes `home`
             and `straight`. Physics at 1 ms, 5 steps per 5 ms tick (scene.xml says
             2 ms; finer is only more accurate, and keeps states at motor_service's
             200 Hz). The real drives also run their PD internally at kHz, so this is
