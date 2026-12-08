@@ -5,11 +5,21 @@ dodo_ctl.py — send ctl commands to the motor service (real or sim).
     python3 tools/dodo_ctl.py odrive_calibrate          # ONCE PER POWER-UP, legs free:
                                               # the drives' own calibration; the
                                               # knee/ankle motors MOVE 8-16 deg
+    python3 tools/dodo_ctl.py home            # EVERY SESSION, after odrive_calibrate:
+                                              # the knees'/ankles' zeros and limits
+                                              # from their stops. THE MOTORS MOVE:
+                                              # each into both its stops, current
+                                              # capped, then the legs straight and
+                                              # limp; waits, prints the stops (~2 min)
+    python3 tools/dodo_ctl.py home --arg zero=false
+                                              # after a careful `calibrate --pose
+                                              # straight`: re-measures the stops in
+                                              # that frame (to write with
+                                              # calibrate_joints.py --set-stop)
     python3 tools/dodo_ctl.py calibrate --pose straight
-                                              # EVERY SESSION: the knees/ankles are
-                                              # in that reference pose (legs hanging
-                                              # straight; sit is blocked for now) —
-                                              # their ODrive zeros
+                                              # the fallback to homing: the knees/
+                                              # ankles are in that reference pose
+                                              # (legs hanging straight)
     python3 tools/dodo_ctl.py enable          # bumpless; unparks joints to the
                                               # safety band over ~1.5 s
     python3 tools/dodo_ctl.py disable
@@ -23,9 +33,8 @@ dodo_ctl.py — send ctl commands to the motor service (real or sim).
     python3 tools/dodo_ctl.py gantry --arg release=true #   pay out rope / let go
 
 Bring-up order on the real robot (README *Bring-up*):
-    legs hanging free → odrive_calibrate → legs straight → calibrate --pose straight
-    → status (VERIFY!)
-    → tools/dodo_startup.py --pose home (enables, ramps, holds).
+    gantry, legs hanging free → odrive_calibrate → home (the legs end straight:
+    VERIFY) → status → tools/dodo_startup.py --pose home (enables, ramps, holds).
 """
 from __future__ import annotations
 
@@ -38,8 +47,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import dodo_ipc as ipc  # noqa: E402
 
-KNOWN = ["status", "odrive_calibrate", "calibrate", "enable", "disable", "gains", "set_zero",
-         "estop_reset", "reset", "gantry"]
+KNOWN = ["status", "odrive_calibrate", "calibrate", "home", "enable", "disable", "gains",
+         "set_zero", "estop_reset", "reset", "gantry"]
 
 
 def parse_arg(text: str):
@@ -63,6 +72,8 @@ def main():
     ap.add_argument("--arg", type=parse_arg, action="append", default=[],
                     metavar="KEY=VALUE", help="extra argument for the command (repeatable)")
     ap.add_argument("--timeout", type=float, default=3.0)
+    ap.add_argument("--no-wait", action="store_true",
+                    help="home: return at once instead of following it to the end")
     args = ap.parse_args()
 
     kwargs = dict(args.arg)
@@ -72,13 +83,16 @@ def main():
     client = ipc.CtlClient()
     try:
         reply = client.request(args.cmd, timeout_s=args.timeout, **kwargs)
+        print(json.dumps(reply, indent=2, sort_keys=True))
+        if args.cmd == "home" and reply.get("ok") and not args.no_wait:
+            from dodo_startup import wait_for_homing     # same folder
+            wait_for_homing(client)                      # SystemExit if it failed
     except TimeoutError as e:
         print(f"ERROR: {e}")
         sys.exit(2)
     finally:
         client.close()
 
-    print(json.dumps(reply, indent=2, sort_keys=True))
     sys.exit(0 if reply.get("ok") else 1)
 
 

@@ -40,7 +40,8 @@ from fleet_config import DM_JOINTS, FEEDBACK_FRESH_S, OD_JOINTS
 from odrive_can_joint import (AXIS_STATE_CLOSED_LOOP_CONTROL, AXIS_STATE_IDLE,
                               CMD_GET_ENCODER_ESTIMATES,
                               CMD_GET_TORQUES, CMD_HEARTBEAT, CMD_SET_AXIS_STATE,
-                              CMD_SET_INPUT_POS, CMD_SET_POS_GAIN, CMD_SET_VEL_GAINS)
+                              CMD_SET_INPUT_POS, CMD_SET_LIMITS, CMD_SET_POS_GAIN,
+                              CMD_SET_VEL_GAINS)
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")  # damiao: bustype=
 
@@ -119,7 +120,20 @@ class FakeFleet:
         self.dm_cmd = {}        # motor_id -> (pos, kp, kd) of the last MIT frame
         self.od_input_pos = {}  # node -> turns of the last Set_Input_Pos
         self.od_input_hist = {c.node_id: [] for c in OD_JOINTS}   # ... and all of them
+        self.od_input_log = []  # (monotonic t, node, turns) of every Set_Input_Pos
         self.od_gains = {}      # node -> [pos_gain, vel_gain, vel_integrator_gain]
+        self.od_limits = {c.node_id: None for c in OD_JOINTS}     # last Set_Limits (vel, A)
+        self.od_limits_log = {c.node_id: [] for c in OD_JOINTS}   # (t, vel, A) each
+        # Motion (off by default: the drives stay where the test puts them). On, a drive
+        # in closed loop follows its Set_Input_Pos (first order, speed-capped) up to its
+        # hard stops (raw turns, None = none), and reports the torque its PD would ask,
+        # capped by its current limit. `inverted` turns it the wrong way (a commutation
+        # fault).
+        self.od_move = False
+        self.od_vel = {c.node_id: 0.0 for c in OD_JOINTS}
+        self.od_stops = {c.node_id: None for c in OD_JOINTS}
+        self.od_inverted = {c.node_id: False for c in OD_JOINTS}
+        self.od_vmax = {c.node_id: 30.0 for c in OD_JOINTS}       # motor turns/s
         self.dm_id = {c.name: c.motor_id for c in DM_JOINTS}
         self.od_id = {c.name: c.node_id for c in OD_JOINTS}
         self._run = True
@@ -194,6 +208,12 @@ class FakeFleet:
                     elif cmd == CMD_SET_INPUT_POS:
                         self.od_input_pos[node] = struct.unpack("<fhh", d)[0]
                         self.od_input_hist[node].append(self.od_input_pos[node])
+                        self.od_input_log.append((time.monotonic(), node,
+                                                  self.od_input_pos[node]))
+                    elif cmd == CMD_SET_LIMITS:
+                        vel, cur = struct.unpack("<ff", d[:8])
+                        self.od_limits[node] = (vel, cur)
+                        self.od_limits_log[node].append((time.monotonic(), vel, cur))
                     elif cmd == CMD_SET_POS_GAIN:
                         self.od_gains.setdefault(node, [None] * 3)[0] = \
                             struct.unpack("<f", d[:4])[0]
@@ -202,7 +222,8 @@ class FakeFleet:
                             struct.unpack("<ff", d)
                     elif cmd == CMD_GET_ENCODER_ESTIMATES and msg.is_remote_frame:
                         self._od_send(node, CMD_GET_ENCODER_ESTIMATES,
-                                      struct.pack("<ff", self.od_pos[node], 0.0))
+                                      struct.pack("<ff", self.od_pos[node],
+                                                  self.od_vel[node]))
             for node, until in list(self.od_cal_until.items()):
                 if time.monotonic() >= until:                 # calibration finished
                     del self.od_cal_until[node]
@@ -214,16 +235,39 @@ class FakeFleet:
                         self.od_drive_cal[node] = True
             if time.monotonic() >= next_cyclic:
                 next_cyclic = time.monotonic() + 0.010
+                if self.od_move:
+                    for node in self.od_pos:
+                        self._od_step(node, 0.010)
                 for node, alive in self.od_alive.items():
                     if alive:
                         self._od_send(node, CMD_GET_ENCODER_ESTIMATES,
-                                      struct.pack("<ff", self.od_pos[node], 0.0))
+                                      struct.pack("<ff", self.od_pos[node],
+                                                  self.od_vel[node]))
                         self._od_send(node, CMD_GET_TORQUES,
                                       struct.pack("<ff", 0.0, self.od_torque[node]))
                         self._od_send(node, CMD_HEARTBEAT,
                                       struct.pack("<IBBBB", self.od_err[node],
                                                   self.od_state[node],
                                                   self.od_proc[node], 0, 0))
+
+    def _od_step(self, node: int, dt: float) -> None:
+        """One motion step (od_move): toward the setpoint with a 20 ms time constant,
+        at most od_vmax, never past a hard stop; torque = the lead x 1 Nm/turn, capped
+        by the current limit (motor side, like Get_Torques)."""
+        if (self.od_state[node] != AXIS_STATE_CLOSED_LOOP_CONTROL
+                or node not in self.od_input_pos):
+            self.od_vel[node], self.od_torque[node] = 0.0, 0.0
+            return
+        pos, sp = self.od_pos[node], self.od_input_pos[node]
+        vmax = self.od_vmax[node] * dt
+        step = max(-vmax, min(vmax, (sp - pos) * dt / 0.020))
+        new = pos - step if self.od_inverted[node] else pos + step
+        if self.od_stops[node] is not None:
+            new = min(max(new, self.od_stops[node][0]), self.od_stops[node][1])
+        self.od_vel[node], self.od_pos[node] = (new - pos) / dt, new
+        amps = self.od_limits[node][1] if self.od_limits[node] else 7.0
+        cap = amps * fleet_config.ODRIVE_TORQUE_CONSTANT
+        self.od_torque[node] = max(-cap, min(cap, 1.0 * (sp - new)))
 
     def close(self):
         self._run = False

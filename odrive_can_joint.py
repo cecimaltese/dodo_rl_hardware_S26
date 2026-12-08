@@ -17,7 +17,7 @@ node id, then each joint decodes by cmd id in process_frame().
 
 Command ids used (see HANDOFF / ros_odrive cmd table):
   TX:  0x07 Set_Axis_State, 0x0B Set_Controller_Mode, 0x0C Set_Input_Pos,
-       0x1A Set_Pos_Gain, 0x1B Set_Vel_Gains (firmware 0.5 and 0.6 alike)
+       0x0F Set_Limits, 0x1A Set_Pos_Gain, 0x1B Set_Vel_Gains (firmware 0.5 and 0.6)
   RX:  0x01 Heartbeat, 0x03 Get_Error, 0x09 Get_Encoder_Estimates, 0x1C Get_Torques
 
 Every power-up the drives lose their motor/encoder calibration (incremental encoders:
@@ -44,6 +44,7 @@ CMD_SET_AXIS_STATE = 0x07
 CMD_GET_ENCODER_ESTIMATES = 0x09
 CMD_SET_CONTROLLER_MODE = 0x0B
 CMD_SET_INPUT_POS = 0x0C
+CMD_SET_LIMITS = 0x0F
 CMD_CLEAR_ERRORS = 0x18
 CMD_SET_POS_GAIN = 0x1A
 CMD_SET_VEL_GAINS = 0x1B
@@ -109,7 +110,9 @@ INPUT_MODE_PASSTHROUGH = 1
 class OdriveCanJointConfig:
     name: str
     node_id: int                        # CAN node id set in odrive_can_setup.py (e.g. 7)
-    vel_limit: Optional[float] = None   # informational: the drive's own (tools/odrive_config.py)
+    vel_limit: Optional[float] = None   # the drive's saved vel_limit [motor turns/s]
+    current_limit: Optional[float] = None  # its saved motor current_soft_max [A]; with
+                                        # vel_limit, what restore_limits() sets back
     pos_min: Optional[float] = None     # optional soft limit (turns)
     pos_max: Optional[float] = None     # optional soft limit (turns)
     rated_torque: Optional[float] = None  # Nm, for the later normalized safety layer
@@ -144,6 +147,7 @@ class OdriveCanJoint:
         # Software zero offset (turns).
         self._zero_offset: float = 0.0
         self.gains: Optional[tuple] = None   # last set_gains(), None = the drive's own
+        self.limits: Optional[tuple] = None  # last set_limits(), None = the drive's own
         self._last_target: Optional[float] = None
 
         # Non-blocking move state (mirrors DamiaoJoint).
@@ -182,6 +186,25 @@ class OdriveCanJoint:
         self._send(CMD_SET_POS_GAIN, struct.pack("<f", pos_gain))
         self._send(CMD_SET_VEL_GAINS, struct.pack("<ff", vel_gain, vel_integrator_gain))
         self.gains = (pos_gain, vel_gain, vel_integrator_gain)
+
+    def set_limits(self, vel_limit: float, current_limit: float) -> None:
+        """Set_Limits: the drive's velocity limit [motor turns/s] and motor current
+        limit [A] (firmware 0.6: controller.config.vel_limit and
+        config.motor.current_soft_max). RAM only: a power cycle restores the saved
+        ones. Applies at once, also in closed loop. Under it the motor can exert at
+        most current_limit x torque_constant (the inverter's own limit still applies),
+        whatever the setpoint: motor_service's `home` pushes into the hard stops with
+        it lowered."""
+        self._send(CMD_SET_LIMITS, struct.pack("<ff", vel_limit, current_limit))
+        self.limits = (vel_limit, current_limit)
+
+    def restore_limits(self) -> bool:
+        """Set the limits back to the drive's saved ones as fleet_config records them
+        (cfg.vel_limit, cfg.current_limit). False (nothing sent) if either is unknown."""
+        if self.cfg.vel_limit is None or self.cfg.current_limit is None:
+            return False
+        self.set_limits(self.cfg.vel_limit, self.cfg.current_limit)
+        return True
 
     def clear_errors(self) -> None:
         """Clear the drive's latched errors (active_errors, disarm_reason, and the

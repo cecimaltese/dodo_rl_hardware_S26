@@ -1,11 +1,12 @@
 """
 dodo_startup.py — rehearse the full power-on routine, WITHOUT a policy.
 
-The startup convention (no homing — a homing drive could overload the
-3D-printed structure/belts): the ODrives zero their encoders at power-up, so
-each session their angle comes from a reference pose the knees and ankles are
-put in by hand (fleet_config.REFERENCE_POSES: `straight`, legs hanging straight;
-`sit`, folded against the hard stops, is blocked for now). This tool then:
+The startup convention: the ODrives zero their encoders at power-up, so each
+session their angle comes from a reference pose the knees and ankles are put in by
+hand (fleet_config.REFERENCE_POSES: `straight`, legs hanging straight; `sit`,
+folded against the hard stops, is blocked for now), or from homing them against
+their stops (--home: motor_service `home`, the drive's current capped). This tool
+then:
 
     1. status      sanity: who is there, what do they read
     1b. odrive_calibrate   with --odrive-calibrate, once per power-up: the drives'
@@ -14,7 +15,9 @@ put in by hand (fleet_config.REFERENCE_POSES: `straight`, legs hanging straight;
                    closed loop, and `enable` says so.
     2. calibrate   the ODrives' zero from a reference pose the knees/ankles are
                    in (--ref-pose, default `straight`: legs hanging straight);
-                   skipped if already calibrated
+                   skipped if already calibrated. With --home: homing instead
+                   (fleet_config.HOMING_SETS_ZERO), or, until the homing stops are
+                   re-measured, after it, measuring them (the frame stays)
     3. enable      bumpless; the service slowly unparks joints into the
                    safety band
     4. ramp        smoothstep all joints to the stand pose (--pose: a dodo_assets
@@ -57,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import assets  # noqa: E402
 import dodo_ipc as ipc  # noqa: E402
+import fleet_config  # noqa: E402
 import real2sim  # noqa: E402
 from rl_env import DEFAULT_JOINT_POS  # noqa: E402
 
@@ -169,6 +173,85 @@ def wait_for_drives(ctl: ipc.CtlClient, timeout_s: float = 60.0) -> None:
         time.sleep(0.3)
 
 
+HOMING_HOWTO = ("Robot on the gantry, legs hanging FREE (nothing within reach of a "
+                "folding or back-swinging knee). One joint at a time, feet first: each "
+                "knee/ankle motor slowly pushes its joint into its stops (current capped, "
+                "~1 Nm), then each leg swings to `straight` and goes limp. ~2 min. Stop "
+                "it with tools/dodo_ctl.py disable.")
+
+
+def homing_table(h: dict) -> str:
+    """The per-joint results of a `home` run (status `homing`), as text: each stop's
+    angle in the frame the joint ends in (measure mode: the session's `straight`
+    frame, the values to adopt) next to joint_calib.py's, the range between them,
+    and the push against the cap."""
+    rows = [f"  {'joint':16s} {'stop':>4s} {'angle':>8s} {'stored':>8s}   {'far':>3s} "
+            f"{'angle':>8s} {'stored':>8s}   {'range':>6s} {'stored':>6s}   push/cap Nm"]
+    for n, r in h.get("results", {}).items():
+        if "stop_rad" not in r:
+            rows.append(f"  {n:16s} {r['stop']:>4s}   (not reached)")
+            continue
+        far = (f"{r['far']:>3s} {r['far_rad']:+8.3f} {r['far_stored_rad']:+8.3f}   "
+               f"{r['range_rad']:6.3f} {r['range_stored_rad']:6.3f}"
+               if "far_rad" in r else
+               f"{'-':>3s} {'-':>8s} {'-':>8s}   {'-':>6s} {'-':>6s}")
+        prev = (f"   (previous frame {r['prev_frame_off_rad']:+.3f})"
+                if h.get("mode") == "zero" and "prev_frame_off_rad" in r else "")
+        rows.append(f"  {n:16s} {r['stop']:>4s} {r['stop_rad']:+8.3f} "
+                    f"{r['stop_stored_rad']:+8.3f}   {far}   "
+                    f"{r['push_nm']:5.2f}/{r['cap_nm']:<5.2f}{prev}")
+    return "\n".join(rows)
+
+
+def wait_for_homing(ctl: ipc.CtlClient, timeout_s: float = 300.0) -> dict:
+    """After ctl `home`: its progress until it ends, then its results. SystemExit if it
+    failed. A service without homing (sim_service) returns {} at once."""
+    t0, last = time.monotonic(), None
+    while True:
+        h = ctl.request("status").get("homing")
+        if not h:
+            return {}
+        line = f"{h['joint']}: {h['phase']}" if h.get("joint") else h["phase"]
+        if line != last:
+            print(f"\r  homing {line:60s}", end="", flush=True)
+            last = line
+        if not h["active"]:
+            print()
+            print(homing_table(h))
+            if h["error"]:
+                raise SystemExit(f"homing FAILED: {h['error']}\n  A tripped check "
+                                 f"e-stops the service: its log says why; then "
+                                 f"tools/dodo_ctl.py estop_reset.")
+            if h["mode"] == "measure":
+                print("  measured: each stop's angle in the frame `calibrate` gave, the "
+                      "frame kept. Over a few careful sessions, adopt each joint's mean, "
+                      "both stops, with\n    python3 calibrate_joints.py --set-stop "
+                      "<joint> lo|hi <rad>   (motor_service stopped, then restarted)")
+            else:
+                print("  zeros from the stops. CHECK: the legs hang straight now. A knee "
+                      "or ankle that doesn't has a stop angle in joint_calib.py that is "
+                      "off by as much.")
+            if h.get("far"):
+                print("  this session's limits: the stops found (status joints.<name>."
+                      "stops_rad).")
+            return h
+        if time.monotonic() - t0 > timeout_s:
+            raise SystemExit(f"\nhoming still running after {timeout_s:.0f} s ({line}): "
+                             f"tools/dodo_ctl.py disable")
+        time.sleep(0.2)
+
+
+def run_homing(ctl: ipc.CtlClient, yes: bool) -> dict:
+    """Ask, start ctl `home` (the service's default mode), wait for it."""
+    print(f"\nhoming the knees and ankles: {HOMING_HOWTO}")
+    if not yes and input("  go? [y/N] ").strip().lower() not in ("y", "yes"):
+        raise SystemExit("aborted (nothing moved).")
+    rep = ctl.request("home")
+    if not rep.get("ok"):
+        raise SystemExit(f"home failed: {rep.get('error')}")
+    return wait_for_homing(ctl)
+
+
 def start_targets(ctl: ipc.CtlClient, states: ipc.MotorStates, present) -> list:
     """Where the first ramp starts: each joint's held TARGET (status `target_rad`), else
     its measured angle. Not the measured angles alone: under load a PD-held joint sags
@@ -213,6 +296,11 @@ def main():
                     help="where the knees/ankles ARE if the service still needs "
                          "`calibrate` (fleet_config.REFERENCE_POSES; default: straight, "
                          "legs hanging straight; sit is blocked for now)")
+    ap.add_argument("--home", action="store_true",
+                    help="home the knees/ankles against their stops (THE MOTORS MOVE; "
+                         "gantry, legs free): their zeros if fleet_config."
+                         "HOMING_SETS_ZERO, else after the --ref-pose calibration, "
+                         "measuring the stops in its frame")
     ap.add_argument("--pose", default="home",
                     help="stand pose: a scene.xml keyframe (home, straight) or 'default' "
                          "(the vendored stand policy's). Default: home")
@@ -285,7 +373,10 @@ def main():
         wait_for_drives(ctl)
         st = ctl.request("status")       # the joint zeros are void now: step 2 redoes them
 
-    # 2) calibrate the ODrives (reference pose) ----------------------------------
+    # 2) calibrate the ODrives: homing against their stops, or a reference pose --
+    if args.home and fleet_config.HOMING_SETS_ZERO:
+        run_homing(ctl, args.yes)
+        st = ctl.request("status")
     if not st.get("all_calibrated"):
         print(f"\ncalibrating the knees and ankles: assuming they are in the "
               f"'{args.ref_pose}' reference pose RIGHT NOW (fleet_config.REFERENCE_POSES).")
@@ -301,6 +392,9 @@ def main():
         for name, j in sorted(st.get("joints", {}).items()):
             print(f"  {name:16s} now reads {j.get('pos_rad', 0.0):+7.3f} rad")
         print("  ^ VERIFY these match reality before continuing!")
+    if args.home and not fleet_config.HOMING_SETS_ZERO:
+        run_homing(ctl, args.yes)        # measures the stops; the frame stays
+        st = ctl.request("status")
 
     # 3) enable -----------------------------------------------------------------
     if not args.yes:

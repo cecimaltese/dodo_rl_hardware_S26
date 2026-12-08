@@ -257,6 +257,7 @@ class SimService:
             "enable": self._ctl_enable,
             "disable": self._ctl_disable,
             "calibrate": lambda a: {"note": "sim is always calibrated"},
+            "home": lambda a: {"note": "sim is always calibrated"},
             "odrive_calibrate": lambda a: {"note": "sim drives are always calibrated"},
             "set_zero": lambda a: {"note": "sim is always calibrated"},
             "estop_reset": lambda a: {"note": "sim has no e-stop"},

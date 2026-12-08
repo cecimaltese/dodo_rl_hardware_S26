@@ -37,7 +37,7 @@ decisions behind it.
 | **IMU** | ✅ Verified on hardware (firmware v2): scale 0.5 % off 1 g, gyro bias ~1 °/s, ~60 Hz. ✅ Pose measured on the robot 2026-11-02 (`dodo_assets/imu_mount.json` → its URDF and MJCF `imu_link`, our `AXIS_REMAP`). The board sits off square, so the record is the exact fit (2026-11-04). ⚠️ The first live check still read 3.8° nose-down on a phone-levelled robot: pitch unresolved (HANDOFF §2 step 1, `imu_locate.py level`). |
 | **Safety layer** | ✅ In `motor_service`, in joint units: commands clamped 0.1 rad inside the measured stops, e-stop past them, velocity limit, 0.8 × rated joint torque → that motor IDLE, a silent-joint watchdog that works (it couldn't fire before 2026-11-04). ⚠️ Never exercised on hardware. |
 | **Motor control** | ✅ `motor_service` runs on the real buses (started disabled 2026-11-05: 200 Hz, 0 overruns; `enable` refused until calibrated). ⚠️ Never enabled on a motor. |
-| **Sign / zero calibration** | ✅ Measured 2026-11-05 (`joint_calib.py`: signs, zeros, stops; right hip roll fixed by hand-check) and wired into `motor_service`: Damiao zeros persistent, ODrive zeros per session from a reference pose: `calibrate pose=straight`, by eye (`sit`, against the hard stops, is blocked: HANDOFF log 2026-12-01 (b)). |
+| **Sign / zero calibration** | ✅ Measured 2026-11-05 (`joint_calib.py`: signs, zeros, stops; right hip roll fixed by hand-check) and wired into `motor_service`: Damiao zeros persistent, ODrive zeros per session: homing (below), or the fallback, a reference pose: `calibrate pose=straight`, by eye (`sit`, against the hard stops, is blocked: HANDOFF log 2026-12-01 (b)). ✅ **Since 2026-12-08: homing** (`dodo_ctl home`): each knee/ankle pushed into both its stops with the drive's current capped (~1.1 Nm). The zeros come from the stops, and both stops found are the session's limits: no `straight` any more. Its stops in `joint_calib.py` were measured by homing itself, in a careful `straight` frame (3 robot runs, ≤ 0.012 rad apart). ⚠️ The left knee's swung-back stop varies by 0.08 rad (friction or something soft?) (HANDOFF log 2026-12-08 (k)–(o)). |
 | **ODrive gear ratio** | ✅ Measured 2026-11-05: knees 25.6, ankles 28.5 (`fleet_config.GEAR_RATIO`). |
 | **PD stand** | ✅ In sim through the robot's own stack, on a simulated gantry (`sim_service.py --scene --gantry`). ✅ On the robot, on the floor (2026-11-25): `dodo_startup.py --pose home --stance 0.1 --legs-back 0.2 --squat 0.175` (*Bring-up* step 7). ⚠️ `home` itself tips over backwards: the robot's COM sits further back over its feet than the CAD model's. Measured on a board in that stand pose: 41 mm in front of the heel, 64 mm behind the CAD's. It's the robot's own mass distribution, not the cables (HANDOFF log 2026-12-04). |
 | **mjlab policy (sim)** | ✅ `policies/dodo_velocity/2026-12-07_12-15-47` (unitree_rl_mjlab `Dodo-Flat`, measured model, gait switch) through the whole stack in sim, started as on the robot (`tools/sim2sim.py --pose stand`, floor or `--gantry`): stands, steps in place (the switch, or a small turn: yaw ±0.15 → 3.3 steps/s), walks 0.31 / 0.49 m/s at 0.3 / 0.5 commanded, sideways, backward, stops; tilt ≤ 10°, joints ≤ 3.6 rad/s. Its training model is `sim_service --scene`'s (`test_mjlab_policy.py`). Its default pose `home` tips over under PD, so it starts from `stand`, its targets blended in over 0.5 s (`run_policy.py --pose stand`, 2026-12-08; straight from `stand` without the blend a joint moves at 9.4 rad/s: e-stop 5.4). ⚠️ Turns at ~1/3 of the command (HANDOFF log 2026-12-07). ⚠️ **On the robot (2026-12-08):** the takeover was smooth, then the legs moved restlessly and it fell after ~5 s (caught). In sim the same happens when the IMU arrives ≳ 25 ms later than the joint states, or with joint zeros ~0.1 rad off (hip pitch, ankles); the IMU stream itself is healthy. Next: `tools/imu_latency.py` in the PD stand (HANDOFF log 2026-12-08 (b)). ⚠️ Trained with a placeholder hip armature (0.005) and damping (0.01); the hips' measured ones are 0.028 kg·m² and 0.22 Nm·s/rad (2026-12-08, now in dodo_assets): in sim the policy still walks with them, but its hips move ~40 % more and peak at 3.4 rad/s (from 2.0). Retrain with them (HANDOFF log 2026-12-08 (h), (i)). |
@@ -186,10 +186,26 @@ python3 tools/dodo_ctl.py odrive_calibrate
 python3 tools/dodo_ctl.py status                 # each drive: IDLE + SUCCESS when done
 #    If a drive fails (PHASE_RESISTANCE_OUT_OF_RANGE = no current reaches that motor:
 #    its phase wires/connector), leave its joint out: motor_service.py --only <others>.
-#    Then straighten the legs by hand (the right knee ends ~7 deg off), and:
-python3 tools/dodo_ctl.py calibrate --pose straight   # knees/ankles ARE straight now
+#    Then the knees' and ankles' zeros, by HOMING (since 2026-12-08). One joint at a
+#    time, feet first, each knee/ankle motor slowly pushes its joint into both its stops
+#    with the current capped (1.5 A: ~1.1 Nm). Per leg: foot toe-down, foot toe-up, foot
+#    back to tucked and held; knee folded, knee swung back; the leg to `straight`, limp.
+#    ~2 min. THE MOTORS MOVE: gantry, legs free, room for a folding and a back-swinging
+#    knee; `dodo_ctl disable` stops it. Any tripped check e-stops: wrong way, no stop
+#    within the range, both stops closer than recorded (a false stop), creeping at a
+#    stop, > 2 rad/s, a drive fault. Each zero comes from its homing stop's angle in
+#    joint_calib.py (measured that way, HANDOFF log 2026-12-08 (o)); both stops found
+#    are this session's limits.
+python3 tools/dodo_ctl.py home                   # waits, then prints each stop
 python3 tools/dodo_ctl.py status                 # knees/ankles ~0; all_calibrated
-#    (tools/dodo_startup.py --odrive-calibrate does both, asking before each.)
+#    CHECK: the legs hang straight at the end. (tools/dodo_startup.py --odrive-calibrate
+#    --home does both, asking before each.)
+#    Without homing (a joint left out, a drive that can't): straighten the legs by hand
+#    (the right knee ends ~7 deg off), then `calibrate --pose straight`.
+#    Re-measure the stops' angles after anything that moves a stop or a transmission
+#    (a repair, a reprinted part, a belt): a careful `straight` and `calibrate --pose
+#    straight`, then `home --arg zero=false` reads each stop in that frame (the table's
+#    `angle`); write each with `calibrate_joints.py --set-stop <joint> lo|hi <rad>`.
 
 # 5) One joint at a time, a few degrees around where it hangs: direction, no buzz,
 #    small torques. Each run enables and disables. Signs to watch: upper_leg_right,
@@ -318,7 +334,8 @@ python3 tools/odrive_config.py limits --drive 7 --like 3          # dry run: lim
   (that script doesn't check whether another drive already has the id). Then clone over CAN as above.
 - **Afterwards:** in `visualize_hardware.py`, move the joint by hand once. It must turn
   the sim's way: `joint_calib.py`'s sign belongs to the motor and encoder, so it should
-  not change. The zero is redone every session (`calibrate pose=straight`).
+  not change. The zero is redone every session (`home`). After a repair that touched
+  the stops or the transmission, re-measure that joint's stops (bring-up step 4).
 - **odrivetool side effect:** connecting to a drive whose id another drive also has
   moves it to the lowest free id until its next power-up. The tool discovers all drives
   first, so the move always lands on a free id.
@@ -434,18 +451,47 @@ accepted:
 - **Damiao (hips):** measured zero (`joint_calib.py`), persistent across power cycles
   (checked 2026-11-05). `motor_service` treats them as
   calibrated from boot.
-- **ODrive (knees, ankles):** zeroed at power-up. Instead of a homing drive, which could
-  overload the 3D-printed parts and belts, they are put in a reference pose by hand each
-  session (`fleet_config.REFERENCE_POSES`) and `dodo_ctl calibrate --pose <name>`
-  makes their current readings those angles. `straight` (legs hanging straight, by eye; the default of
-  `dodo_startup.py --ref-pose`) varies 0.04-0.2 rad between sessions. **`sit`** (knees
+- **ODrive (knees, ankles):** zeroed at power-up. Each session they are homed against
+  their stops (`dodo_ctl home`, below). The fallback: put them in a reference pose by
+  hand (`fleet_config.REFERENCE_POSES`) and `dodo_ctl calibrate --pose <name>` makes
+  their current readings those angles. `straight` (legs hanging straight, by eye; the
+  default of `dodo_startup.py --ref-pose`) varies 0.04-0.2 rad between sessions. **`sit`** (knees
   folded and ankles toe-down against their hard stops) is meant to replace it but is
   BLOCKED (`fleet_config.BLOCKED_REFERENCE_POSES`; the service refuses it): both starts
   from it e-stopped on the left knee, cause unknown (HANDOFF log 2026-12-01 (b)). Its
   angles are "lo"/"hi", resolved to `joint_calib.py`'s stops (`real2sim.resolve_pose`).
   `motor_service` refuses to enable, and `ZmqEnv` to run, until every joint is calibrated.
-- **The stops** in `joint_calib.py` are the 2026-11-05 ones, to be re-measured once the
-  left knee's reading is trusted.
+- **Homing the ODrive joints** (`dodo_ctl home`, `motor_service._Homing`; user,
+  2026-12-08; it replaces the old "no homing drive" rule). It addresses that rule's
+  reason, overloading the printed parts and belts: the DRIVE caps the push. Set_Limits
+  lowers its motor current to `HOMING_CURRENT_A` (RAM only), so whatever the setpoint,
+  a knee pushes ≤ 1.06 Nm and an ankle ≤ 1.18 Nm (they hold 1.2–1.4 Nm standing).
+  - **Order** (`fleet_config.HOMING_STOPS`): ankles toe-down ("hi"), then the knee of
+    the same leg folded ("lo"), its foot held tucked, since an untucked foot stops the
+    fold ~0.1 rad short.
+  - **Finding the stop:** the setpoint leads the joint at 0.3 rad/s. The stop is where
+    the joint stays still for 0.2 s while the setpoint is ≥ 0.05 rad ahead, so pushing
+    at the cap. 0.3 s more of the push; the mean reading is the stop.
+  - **The zero:** that reading becomes the stop's angle in `joint_calib.py`. The zero
+    is only as right as that angle, which is measured once (below), not per session.
+  - **The other stop** (`HOMING_FAR_STOPS`, ctl `far=`): then the far stop the same way
+    (knee swung back, toe up; the foot back to tucked after, for its knee). Both stops
+    found become this session's limits (status `stops_rad`, `stops_from`): the band
+    ends exactly `STOP_MARGIN_RAD` inside each, the "limits per run". A range more than
+    `HOMING_RANGE_TOL_RAD` shorter than `joint_calib.py`'s is a false stop: e-stop.
+    `calibrate` and `odrive_calibrate` give the file's stops back (a new frame).
+  - **After:** back off 0.1 rad, the leg to `straight`, limp, the saved limits back
+    (`enable` sets them back too).
+  - **Mode:** `HOMING_SETS_ZERO` is True since 2026-12-08: `home` alone sets the zeros
+    and limits every session, with no reference pose. `zero=false` (after a careful
+    `calibrate pose=straight`) re-measures the stops in that frame instead, the frame
+    kept; `calibrate_joints.py --set-stop` writes them. Measure at the default current:
+    another one shifts the zero by the drivetrain's wind-up.
+- **The stops** in `joint_calib.py`: the knees' and ankles' are homing's own,
+  motor-pushed at 1.5 A and read in a careful `straight` frame (HANDOFF log 2026-12-08
+  (l)–(o): three runs, ≤ 0.012 rad apart, the left knee's swung-back stop excepted:
+  0.08). A pushing motor reads ~0.06 rad deeper per end than a hand push (play and
+  wind-up), so they lie outside the old by-hand ones. The hips' are 2026-11-05's.
 - **`motor_service`** talks joint units on the wire (sim radians, rad/s, joint Nm) and
   converts each joint through its `real2sim.JointCal` (sign, zero, gear ratio). Commands
   are clamped 0.1 rad inside the measured stops. The PD gains are
@@ -475,9 +521,10 @@ odrive_calibrate` has run (found 2026-11-05: `procedure_result` NOT_CALIBRATED, 
 bit). `motor_service` checks each ODrive really reaches closed loop at `enable`
 (fail-closed otherwise) and e-stops if one leaves it while enabled.
 
-**Not verified on the robot yet:** the ODrives' response to the CAN gain commands, and
-the torque units they report (assumed motor-side, `fleet_config.ODRIVE_TORQUE_IS_MOTOR_SIDE`;
-wrong the other way would only IDLE a joint too early). **Read from the drives
+**The torque units they report are motor-side** (`fleet_config.ODRIVE_TORQUE_IS_MOTOR_SIDE`),
+checked 2026-12-08: under the homing's 1.5 A cap every drive reported exactly 1.5 A ×
+0.02757 Nm/A × its gear ratio at the joint (HANDOFF log 2026-12-08 (l)). Gearbox
+losses aren't in it. **Read from the drives
 (2026-11-13):** ankles and the new left-knee board: vel_limit 100 turns/s, current
 limited at 7 A (inverter) × 0.0276 Nm/A = 0.19 Nm at the motor, so **4.9 Nm at a knee,
 5.5 Nm at an ankle**, against 2.9 / 1.4 Nm for `home`. The right knee had 3 A (2.1 Nm),
@@ -543,7 +590,7 @@ has to pass the tests below before it goes near the robot.
 | Path | What it is |
 |---|---|
 | `dodo_ipc.py` | The ZMQ contract: endpoints, binary schemas, joint order, latest-value subscriber, ctl client/server, rate loop. |
-| `motor_service.py` | The motor fleet as a service: safety layer, bumpless fail-closed `enable`, boot-pose `calibrate`. |
+| `motor_service.py` | The motor fleet as a service: safety layer, bumpless fail-closed `enable`, boot-pose `calibrate`, `home` (the knees'/ankles' stops, current-capped). |
 | `imu_service.py` | IMU serial → `imu` topic. |
 | `sim_service.py` | MuJoCo as a real-time virtual robot on the same topics, with optional latency/drop injection. `--scene [--gantry]`: `dodo_assets`' scene.xml with its PD actuators, optionally hanging from a gantry. |
 | `zmq_env.py` | `ZmqEnv`, the deployment backend. Refuses to run on stale, e-stopped, disabled or uncalibrated streams. |
@@ -556,13 +603,13 @@ has to pass the tests below before it goes near the robot.
 | `imu_protocol.py` | Nicla wire protocol: line formats, scaling, `AXIS_REMAP`, baud detection. |
 | `firmware/` | Nicla firmware: v2 (flashed) and v1 (rollback). |
 | `real2sim.py` | Motor reading ↔ sim joint angle (sign, zero, gear ratio), for every tool. |
-| `calibrate_joints.py`, `joint_calib.py` | Guided gear-ratio/sign/zero/limit calibration (read-only, by hand) and its output (not yet made). |
+| `calibrate_joints.py`, `joint_calib.py` | Guided gear-ratio/sign/zero/limit calibration (read-only, by hand) and its output; `--set-stop JOINT lo\|hi RAD` writes one stop's angle (e.g. measured by `home`). |
 | `read_motor_state.py`, `visualize_hardware.py` | Read-only diagnostics: a live motor table, or the meshed MuJoCo model following the robot's joints and IMU tilt (+ reached ranges, largest tilt). |
 | `odrive_can_scan.py`, `odrive_can_setup.py`, `odrive_position_control.py` | ODrive: find nodes on a bus; put a drive on CAN (USB, once per drive); tune gains (USB). |
 | `imu_check.py`, `imu_sniff.py` | IMU acceptance test; raw dump, range cross-check, `--axes`. |
 | `imu_locate.py` | Measures the IMU mount (three poses + a ruler) and writes, from `dodo_assets/imu_mount.json`, the IMU blocks of its URDF and MJCF, its README rows and our `AXIS_REMAP`; `refit [--exact]` re-solves from the stored poses; `check --live` verifies on the robot. |
 | `setup/99-dodo-can.rules` | udev rule: the two USB-CAN adapters → `can_dm` / `can_od` by serial, up at 1 Mbit. |
-| `tools/` | `dodo_ctl.py` (ctl CLI), `dodo_startup.py` (power-on ritual without a policy; the PD stand, its pose adjusted with `--legs-back`/`--squat`/`--stance`), `pd_push_test.py` (push a held joint by hand: real stiffness vs kp, torque units, the ODrive's torque cap), `odrive_check.py` (one drive's calibration, logged: is the motor connected?), `zmq_echo.py` and `zmq_hz.py` (topic echo and rate), `sim2sim.py` (an mjlab policy through the whole stack on a private sim_service, checked), `damiao_probe.py` (which Damiao motors answer on can_dm: one register read each, read only; `--params` also reads each motor's own constants: rotor inertia and gear ratio, so the joint's armature = inertia × ratio², plus damping, torque constant, gear efficiency), `imu_latency.py` (listens only: how late the IMU is vs the joint states, per pitch joint, the gyro vs the fused orientation, the IMU pitch vs the legs' joint angles, and motor_service's own delay from the drives' raw CAN frames; in the PD stand, rocking the robot by hand; `--save` keeps the raw data). |
+| `tools/` | `dodo_ctl.py` (ctl CLI; `home` follows the run and prints each stop), `dodo_startup.py` (power-on ritual without a policy, `--home` to home the knees/ankles; the PD stand, its pose adjusted with `--legs-back`/`--squat`/`--stance`), `pd_push_test.py` (push a held joint by hand: real stiffness vs kp, torque units, the ODrive's torque cap), `odrive_check.py` (one drive's calibration, logged: is the motor connected?), `zmq_echo.py` and `zmq_hz.py` (topic echo and rate), `sim2sim.py` (an mjlab policy through the whole stack on a private sim_service, checked), `damiao_probe.py` (which Damiao motors answer on can_dm: one register read each, read only; `--params` also reads each motor's own constants: rotor inertia and gear ratio, so the joint's armature = inertia × ratio², plus damping, torque constant, gear efficiency), `imu_latency.py` (listens only: how late the IMU is vs the joint states, per pitch joint, the gyro vs the fused orientation, the IMU pitch vs the legs' joint angles, and motor_service's own delay from the drives' raw CAN frames; in the PD stand, rocking the robot by hand; `--save` keeps the raw data). |
 | `demo_combined.py` | Sine-drive any joints through the full service stack. |
 | `policies/` | The `dodo_stand` runs (Isaac Lab, CAD model; its mjlab port, measured model) and the mjlab `dodo_velocity` runs (`exported/policy.onnx` + `params/`); `policies/README.md` lists them. |
 | `docs/zmq.md` | ZMQ topic and schema spec. |
@@ -581,7 +628,10 @@ git clone https://github.com/Atarilab/dodo_assets.git ../dodo_assets  # the robo
 Everything runs on any machine without hardware (with `dodo_assets` next to the repo): the message layer (`test_ipc.py`), the
 service stack against a synthetic robot plus the stand policy through it
 (`test_e2e_zmq.py`), `motor_service`'s silent-joint watchdog with the real drivers on
-python-can's virtual bus against a fake fleet (`test_motor_watchdog.py`),
+python-can's virtual bus against a fake fleet (`test_motor_watchdog.py`), its homing
+against fake drives that move and have hard stops (`test_motor_homing.py`: order, the
+foot held tucked, the true zero, both stops as the session's limits, the park, the
+current cap and its restore, every abort),
 boot-calibration math, IMU parsing, the IMU mount measurement against a simulated IMU
 (`test_imu_locate.py`), the fleet config, and the Isaac Lab ↔ MuJoCo contract
 (`test_sim2sim_consistency.py`). The mjlab policies: their contract, their training

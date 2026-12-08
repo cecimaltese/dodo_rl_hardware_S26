@@ -100,17 +100,29 @@ DM_JOINTS = [
 # Position limits: motor_service clamps in joint radians against the measured stops
 # (STOP_MARGIN_RAD, real2sim.command_band); pos_min/pos_max (turns) stay unset.
 #
-# vel_limit (motor turns/s) is the drives' own setting, informational here: 100 on all
-# four. Their torque limit is the current: min(motor current_soft_max 10 A, inverter
-# 7 A) x 0.0276 Nm/A. Until 2026-11-26 the right knee had 3 A, vel_limit 18 and 25 V;
-# `tools/odrive_config.py limits` gave it the left knee's (saved; HANDOFF log
-# 2026-11-26 (f)). Backups: setup/odrive_config/.
+# vel_limit (motor turns/s) and current_limit (motor current_soft_max, A) are the
+# drives' SAVED settings: 100 and 10 A on all four. Their torque limit is the current:
+# min(motor current_soft_max 10 A, inverter 7 A) x ODRIVE_TORQUE_CONSTANT. Until
+# 2026-11-26 the right knee had 3 A, vel_limit 18 and 25 V; `tools/odrive_config.py
+# limits` gave it the left knee's (saved; HANDOFF log 2026-11-26 (f)). Backups:
+# setup/odrive_config/. motor_service's `home` lowers the current in RAM (Set_Limits)
+# and sets these back after; `enable` sets them too, so a homing that was cut short
+# (service killed) can't leave a weak drive behind. Change them here if a drive's saved
+# limits change.
 OD_JOINTS = [
-    OdriveCanJointConfig(name="lower_leg_left",  node_id=3, vel_limit=100.0, rated_torque=9.0),
-    OdriveCanJointConfig(name="foot_left",       node_id=4, vel_limit=100.0, rated_torque=9.0),
-    OdriveCanJointConfig(name="lower_leg_right", node_id=7, vel_limit=100.0, rated_torque=9.0),
-    OdriveCanJointConfig(name="foot_right",      node_id=8, vel_limit=100.0, rated_torque=9.0),
+    OdriveCanJointConfig(name="lower_leg_left",  node_id=3, vel_limit=100.0,
+                         current_limit=10.0, rated_torque=9.0),
+    OdriveCanJointConfig(name="foot_left",       node_id=4, vel_limit=100.0,
+                         current_limit=10.0, rated_torque=9.0),
+    OdriveCanJointConfig(name="lower_leg_right", node_id=7, vel_limit=100.0,
+                         current_limit=10.0, rated_torque=9.0),
+    OdriveCanJointConfig(name="foot_right",      node_id=8, vel_limit=100.0,
+                         current_limit=10.0, rated_torque=9.0),
 ]
+
+# Motor-side torque per amp the ODrives are configured with (motor.config.
+# torque_constant = 8.27 / KV300, read from all four drives: setup/odrive_config/).
+ODRIVE_TORQUE_CONSTANT = 0.027567   # Nm/A
 
 # --- Physical constraints of the legs/body --------------------------------------
 # The MECHANICAL STOPS are measured, not configured: joint_calib.py's sim_lo/sim_hi
@@ -122,8 +134,8 @@ OD_JOINTS = [
 
 # Reference poses for motor_service's ctl `calibrate`: where the ODrive joints (knees,
 # ankles) physically ARE when it runs. An ODrive zeroes its encoder at power-up, so this
-# is how its angle is re-established every session (no homing drive: it could overload
-# the 3D-printed parts and belts). The Damiaos keep their measured zero (joint_calib.py)
+# is one way its angle is re-established every session; the other is homing (`home`,
+# HOMING_STOPS below). The Damiaos keep their measured zero (joint_calib.py)
 # across power cycles and aren't touched. Each angle is a number (sim radians) or a
 # STOP: "lo" / "hi" = that joint's measured hard stop (joint_calib.py sim_lo / sim_hi,
 # real2sim.resolve_pose), so a pose against the stops can never disagree with the stops
@@ -150,6 +162,53 @@ BLOCKED_REFERENCE_POSES = {
            "e-stopped on it, cause unknown; the sit-side stops aren't re-measured yet "
            "(HANDOFF log 2026-12-01 (b)). Use pose=straight.",
 }
+
+# --- Homing the knees and ankles against their hard stops (motor_service `home`) ---
+# The per-session ODrive zero without a by-eye pose (user, 2026-12-08: HANDOFF log
+# 2026-12-08 (k); it replaces the 2026-07-06 "no powered homing" decision). After
+# `odrive_calibrate`, on the gantry with the legs hanging free, each joint in turn:
+#   * the drive's motor current is capped at HOMING_CURRENT_A (Set_Limits, RAM only),
+#     so whatever the setpoint, it pushes with at most that x ODRIVE_TORQUE_CONSTANT x
+#     GEAR_RATIO: 1.06 Nm at a knee, 1.18 Nm at an ankle at 1.5 A (the knees hold
+#     1.2-1.4 Nm each in the floor stand; the push test held > 4 Nm);
+#   * its setpoint moves toward the stop at HOMING_SPEED_RAD_S; the stop is where the
+#     joint stays still while the setpoint runs ahead of it (pushing at the cap);
+#   * that reading becomes the stop's angle, joint_calib.py's sim_lo/sim_hi (the very
+#     stops the command band and the over-travel check use), and it backs off to the
+#     band's edge, held there while the rest of its leg homes;
+# then the leg moves to HOMING_PARK_POSE, goes limp, and the drive gets its saved
+# limits back. Damiaos stay limp throughout. Order: as listed, one joint at a time.
+#
+# Ankles toe-down ("hi") first, then the knee of the same leg folded ("lo"): a foot
+# that isn't tucked stops the knee's fold ~0.1 rad short (HANDOFF log 2026-12-01 (d)),
+# so the foot is held tucked while its knee homes (HOMING_AFTER). These are `sit`'s
+# stops; the far ones (knee "hi", ankle "lo") would also work as far as the code goes.
+HOMING_STOPS = {
+    "foot_left": "hi",
+    "lower_leg_left": "lo",
+    "foot_right": "hi",
+    "lower_leg_right": "lo",
+}
+# joint -> the joint homed (and held at its stop) BEFORE it, in the same run.
+HOMING_AFTER = {"lower_leg_left": "foot_left", "lower_leg_right": "foot_right"}
+# Each joint's OTHER stop too (ctl `home far=`): after its homing stop it is pushed
+# into the far one the same way (the foot back to tucked after). The range between them
+# is checked against joint_calib.py's (a false stop shows as a short one), and both
+# stops become the session's limits: the command band and the over-travel check sit
+# STOP_MARGIN_RAD inside the stops found THIS run. ~1 min more.
+HOMING_FAR_STOPS = True
+HOMING_CURRENT_A = 1.5       # motor current cap while homing (ctl `home current=`)
+HOMING_SPEED_RAD_S = 0.3     # joint speed toward the stop (ctl `home speed=`)
+HOMING_PARK_POSE = "straight"   # a REFERENCE_POSES entry: where the legs end, limp
+# Whether `home` sets the zeros (zero=true: each homing stop reads its angle in
+# joint_calib.py) or only MEASURES the stops in the current frame (zero=false, after
+# `calibrate pose=straight`). True since 2026-12-08 (HANDOFF log 2026-12-08 (o)):
+# joint_calib.py's knee/ankle stops are homing's own, motor-pushed at
+# HOMING_CURRENT_A, read in a careful `straight` frame (three runs agreed to ~0.01 rad,
+# the left knee's swung-back stop excepted: 0.08). Measure again (zero=false) after
+# anything that moves a stop or a transmission; at another current the zero shifts by
+# the drivetrain's wind-up.
+HOMING_SETS_ZERO = True
 
 # Joint torque the ODrives report: Get_Torques' estimate is Iq x
 # motor.config.torque_constant, i.e. MOTOR-side Nm when torque_constant is 8.27/KV

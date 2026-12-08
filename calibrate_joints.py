@@ -697,6 +697,37 @@ def check_persistence(fleet):
     return verdict
 
 
+def set_stop(joint: str, side: str, rad, path="joint_calib.py") -> int:
+    """Write one stop's angle (sim rad) into joint_calib.py, the other fields kept, its
+    raw_lo/raw_hi recomputed from the stored zero. For a stop measured elsewhere, e.g.
+    by motor_service's `home zero=false` (the knees' fold, the foot tucked). 0 if
+    written, 1 if refused."""
+    calib = read_calib(path)
+    e = calib.get(joint)
+    if e is None:
+        print(f"  {joint}: no entry in {path} (run the main pass first)")
+        return 1
+    if side not in ("lo", "hi"):
+        print(f"  {side!r}: lo or hi")
+        return 1
+    q = float(rad)
+    other = e.get("sim_hi" if side == "lo" else "sim_lo")
+    if other is not None and (q >= other if side == "lo" else q <= other):
+        print(f"  {joint}: sim_{side} {q:+.4f} would not be "
+              f"{'below' if side == 'lo' else 'above'} its other stop {other:+.4f}")
+        return 1
+    upd = {f"sim_{side}": q}
+    if e.get("zero") is not None and other is not None:
+        # raw_lo/raw_hi are the two stops' raw readings SORTED (as --limits and --home
+        # write them): with sign -1, sim_lo is the larger raw one.
+        raws = sorted(sim_to_raw(e, x) for x in (q, other))
+        upd["raw_lo"], upd["raw_hi"] = raws
+    old = e.get(f"sim_{side}")
+    print(f"  {joint}: sim_{side} {'-' if old is None else f'{old:+.6f}'} -> {q:+.6f}")
+    write_calib({joint: upd}, path)
+    return 0
+
+
 def read_calib(path="joint_calib.py"):
     """Load an existing joint_calib.py, or {} if there isn't one (real2sim.read_calib)."""
     try:
@@ -918,9 +949,15 @@ def main():
     ap.add_argument("--pose", choices=sorted(POSES), default="zero",
                     help="reference pose for the main pass and --verify (default: zero = "
                          "legs hanging straight down, soles level)")
+    ap.add_argument("--set-stop", nargs=3, metavar=("JOINT", "lo|hi", "RAD"),
+                    help="write ONE hard stop's angle (sim rad), e.g. a knee's fold "
+                         "measured by motor_service `home zero=false`. No hardware.")
     ap.add_argument("--out", default=str(real2sim.CALIB_PATH),
                     help="default: the repo's joint_calib.py, which real2sim reads")
     args = ap.parse_args()
+
+    if args.set_stop:
+        return set_stop(*args.set_stop, path=args.out)
 
     joints = args.only or list(POLICY_JOINT_ORDER)
     for j in [*joints, *([args.ratio] if args.ratio else [])]:

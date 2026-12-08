@@ -28,7 +28,7 @@ git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hard
 git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
     ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 330 passed, 2 skipped, 2 xfailed (2026-12-08)
+.venv/bin/python -m pytest   # 343 passed, 2 skipped, 2 xfailed (2026-12-08)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -112,6 +112,11 @@ the robot yet.
    gantry, then a stand-up from the floor (torque is no longer the blocker: ~3.1 Nm
    peak per knee in the model at the −80 mm COM, log (e)). Open: the left knee's
    transmission slips under hand handling (log (e)): check it mechanically.
+   **2026-12-08 (k)–(o): homing instead of by-eye `straight`** (`dodo_ctl home`,
+   current-capped, both stops). The stops were measured by homing in a careful
+   `straight` frame and adopted, and `HOMING_SETS_ZERO = True`: each session is
+   `odrive_calibrate` → `home` → `enable`, no reference pose. Open: the left knee's
+   back-swing stop varies by 0.08 rad.
 7. **Shafeef's standing policy** (roadmap 4): adapt `rl_env.py` to its contract, add the
    run to `policies/`, rehearse on `sim_service`, then the gantry. Before it runs on the
    robot, settle the IMU's pitch (below).
@@ -190,9 +195,16 @@ behind the CAD's (log 2026-12-04).
   (the earlier "gains can't be set over CAN" was wrong).
 - CAN → **two buses**, one adapter each, pinned by serial to `can_dm` / `can_od`.
   ODrive nodes 3/4/7/8 (measured on the live bus).
-- **No powered homing, ever** (2026-07-06): it could overload the 3D-printed parts and
-  belts. Power on with the ODrive joints folded at their stops, then `dodo_ctl calibrate`.
+- ~~**No powered homing, ever**~~ (2026-07-06: it could overload the 3D-printed parts
+  and belts) → **homing with the drive's current capped** (user, 2026-12-08, log (k)).
+  The drive limits the push: 1.5 A ≈ 1.1 Nm at a knee or ankle, under what they carry
+  standing. Feet first, then knees. ctl `home` only, never automatic.
   `motor_service` never auto-enables.
+- **The final per-session flow needs no reference pose** (user, 2026-12-08, log (m)):
+  `odrive_calibrate` → `home` (zeros and limits from both stops) → `enable`. A
+  `straight` is only for measuring each stop's angle, once (and again after anything
+  that moves a stop or a transmission). Both stops are homed every run, and they are
+  that session's limits.
 - **Zeros (2026-11-05, measured):** the Damiao zeros are stored (they survive a power
   cycle); the ODrive zeros are re-established every session from a reference pose
   against the hard stops (the user's "tuck"), then a short startup move to a working pose.
@@ -248,6 +260,289 @@ behind the CAD's (log 2026-12-04).
 ---
 
 ## 4. Log (newest first)
+
+### 2026-12-08 (p) — homing committed on `main` (user)
+- **User:** tested the full procedure (`odrive_calibrate` → `home` → stand): much better
+  than the by-eye `straight`. Commit.
+- Two commits on `main`, not pushed: first the hip armature/damping test allowance
+  that was still uncommitted from log (h)–(j) (`958ec8f`), then the homing, log (k)–(o)
+  (`home`, `--set-stop`, the homed stops in joint_calib.py, `HOMING_SETS_ZERO`, tests,
+  docs).
+- Left out: `run2.npz` (the recording of log (e), data), and
+  `policies/dodo_velocity/2026-12-08_16-21-21/` (the export of log (j)'s retrain, which
+  appeared meanwhile: not part of this work).
+
+### 2026-12-08 (o) — third run (careful `straight`): the stops adopted; `home` sets the zeros, no `straight` any more
+- **User:** option A: one more measure-mode run after a very careful `straight`.
+
+  | joint | stops, run 2 | stops, run 3 (careful) | Δ | range 2 → 3 |
+  |---|---|---|---|---|
+  | foot_left | hi +1.762, lo −1.299 | +1.763, −1.299 | ≤ 0.001 | 3.060 → 3.061 |
+  | foot_right | hi +1.741, lo −1.298 | +1.742, −1.298 | ≤ 0.001 | 3.039 → 3.040 |
+  | lower_leg_right | lo −3.228, hi +1.657 | −3.198, +1.688 | +0.030 both | 4.886 → 4.886 |
+  | lower_leg_left | lo −3.279, hi +1.489 | −3.279, **+1.570** | 0, **+0.081** | 4.769 → **4.849** |
+
+- **Read:**
+  - The ankles repeat to 0.001 at both stops.
+  - The right knee moved by 0.030 at both ends with an identical range: the careful
+    `straight` re-framing it, not the stops moving.
+  - The left knee's fold (the homing stop, its zero) is −3.290 / −3.279 / −3.279 over
+    three runs. Its swung-back stop moved 0.081 within one frame: not a hard stop at
+    1.06 Nm. The left knee is the stiff one, and at the end of its back-swing it lifts
+    the shank against gravity: a friction stall, or something soft (a cable, the foot).
+    It doesn't touch the zero; it only loosens the range check on that knee.
+- **Adopted** (user's option A; run 3 = the careful frame; the frames chain, since
+  the park leaves the legs at the last frame's zero, so a mean of runs 2-3 would only
+  dilute the careful correction): `calibrate_joints.py --set-stop` × 8 →
+  `joint_calib.py` knees L [−3.279, +1.570], R [−3.198, +1.688]; ankles L [−1.299,
+  +1.763], R [−1.298, +1.742]. The bands now: knees L [−3.179, +1.470], R [−3.098,
+  +1.588]; ankles L [−1.199, +1.663], R [−1.198, +1.642]. The fold sides widened (the
+  old stops were short); the knees' swung-back sides narrowed (the old ones lay past
+  the real stops, log (n)).
+- **Fixed in `--set-stop`:** raw_lo/raw_hi are the two raw readings SORTED (as
+  `--limits`/`--home` write them); it wrote them per side, swapped for sign −1
+  (foot_left). Rewritten; the test now covers a sign −1 joint. (Informational fields:
+  motor_service and real2sim never read them.)
+- **`fleet_config.HOMING_SETS_ZERO = True`**: `home` now sets the zeros from the
+  stops; `zero=false` stays for re-measuring.
+- Tolerances, against the now-measured ranges: `HOMING_TRAVEL_MARGIN_RAD` 0.8 → 0.3.
+  `HOMING_RANGE_TOL_RAD` 0.3 → 0.15, not 0.1: the left knee's back-swing spread (0.08)
+  must not trip it. Tighten to ~0.05 once that repeats.
+- **The session flow from now on** (README *Bring-up* step 4): gantry, legs free,
+  `odrive_calibrate` → `home` (~2 min; the legs end straight: check) → `enable` /
+  `dodo_startup` / `run_policy`. `calibrate --pose straight` only as the fallback, or
+  to re-measure after a repair.
+- **Open:** what stops the left knee's back-swing early (look at it during the swing;
+  a measure run at `current=2.0` would show friction: the stop moves with the push).
+  Policy runs since 12-08 (b) used by-eye zeros; the frame is now fixed. The gait
+  policy's restlessness was partly blamed on that.
+- Tests: the measure-mode test now asks `zero=false` and checks the refusal with
+  HOMING_SETS_ZERO patched False. Full suite with the new stops: 343 passed, 2 skipped,
+  2 xfailed. Nothing committed.
+
+### 2026-12-08 (n) — homing with both stops on the robot: repeatable to 0.01 rad; the ranges measured
+- **User:** `motor_service` restarted (log (m)'s code), `calibrate --pose straight`,
+  `home` (measure mode, far stops): ran through, no aborts. Angles in this session's
+  `straight` frame (run 1 = log (l)):
+
+  | joint | homing stop (run 1) | stored | far stop | stored | range | stored | by hand (12-01 (d)) |
+  |---|---|---|---|---|---|---|---|
+  | foot_left | hi +1.762 (+1.774) | +1.601 | lo −1.299 | −1.335 | 3.060 | 2.936 | 2.926 |
+  | lower_leg_left | lo −3.279 (−3.290) | −2.781 | hi +1.489 | +1.705 | 4.769 | 4.486 | 4.747 (unreliable) |
+  | foot_right | hi +1.741 (+1.740) | +1.601 | lo −1.298 | −1.326 | 3.039 | 2.927 | 2.931 |
+  | lower_leg_right | lo −3.228 (−3.218) | −2.955 | hi +1.657 | +1.735 | 4.886 | 4.690 | 4.772 |
+
+  Every homing stop pushed at exactly the cap (1.18 / 1.06 Nm).
+- **Repeatable:** the homing stops agree with run 1 to ≤ 0.012 rad, all four. No
+  shift on the left knee over two full folds and a back-swing (11-26's 0.29 would
+  show). Unknown: whether the legs were re-posed by eye for this `straight`. If not,
+  both runs share one frame: the homing's repeatability alone, not the by-eye spread.
+- **The ranges** (frame-free, the firmest numbers so far): motor-pushed, they are
+  0.11–0.13 rad longer than the hand-pushed ones (ankles, right knee). That is play
+  and wind-up in the drivetrain, ~0.06 rad (~3.5°) per end: pushing, the motor
+  turns past the link; a hand on the link leaves the motor behind. Homing always
+  pushes the same way at the same current, so its readings are consistent; the motor
+  encoder vs the link is ~±0.03 rad with the load direction (12-08 (c)/(d)'s
+  suspicion).
+- **The knees' swung-back stops lie INSIDE joint_calib's** (left +1.489 vs +1.705,
+  right +1.657 vs +1.735). With `straight` + the stored stops, the left knee's band
+  edge (+1.605) was past its real stop: commands there would push into it at full
+  gains, and the over-travel check couldn't fire. Nothing commands a knee near +1.5
+  (stand/gait ≤ −0.4), so no harm; homing's session limits are right every run.
+- **The left knee's range is 0.12 shorter than the right's**, mostly the back-swing
+  (+1.489 vs +1.657). It held firm (no creep at 1.06 Nm). Look at what stops it: the
+  designed stop, or a cable / the foot.
+- **Next (user's call):** (a) one more run with `straight` posed from scratch (phone
+  on the sole, straight-edge along thigh + shank): within ~0.03 of these → adopt the
+  mean; or (b) adopt run 2 now: `--set-stop` × 8, `HOMING_SETS_ZERO = True`,
+  `HOMING_RANGE_TOL_RAD` 0.3 → 0.1 and `HOMING_TRAVEL_MARGIN_RAD` 0.8 → 0.3
+  (joint_calib's ranges then measured). Either way, no `straight` after that. No code
+  changed in this entry.
+
+### 2026-12-08 (m) — homing also finds each joint's other stop; both are the session's limits
+- **User:** add the other stops too. And the final version needs no `straight`
+  calibration first, right (the point of homing)? **Yes.** The final flow is
+  `odrive_calibrate` → `home` → `enable` (§3). Homing finds a stop's encoder position
+  very precisely, but not its angle in the URDF frame; that angle needs the URDF zero
+  pose ONCE. That is the measuring phase (`zero=false` after a careful `straight`, a
+  few sessions, the means adopted with `--set-stop`, then `HOMING_SETS_ZERO = True`).
+  Redo it only after something moves a stop or a transmission (repair, reprint, belt).
+- **Built** (`motor_service._Homing`; ctl `home far=`, default
+  `fleet_config.HOMING_FAR_STOPS = True`):
+  - Per leg: foot to toe-down, foot to toe-up, foot back to tucked (≤ 1 rad/s) and
+    held; knee folded, knee swung back; the leg to `straight`, limp. Both approaches
+    use the same `_to_stop` (leading setpoint, stall, 0.3 s push, creep check).
+  - The range between the two stops is checked against joint_calib.py's. Shorter by
+    > `HOMING_RANGE_TOL_RAD` (0.3) = a false stop (friction, a cable, a foot in the
+    way): e-stop. Longer than the range + `HOMING_TRAVEL_MARGIN_RAD` = no stop:
+    e-stop. That margin went 0.3 → 0.8 because the stored knee ranges may be ~0.5
+    short (log (l)), and a full sweep must not trip on that. Tighten both once the
+    stops are adopted.
+  - **Per-run limits:** at the park, each joint's two stops become its session limits
+    (`_JointAdapter.set_stops`): the band and the over-travel check sit
+    STOP_MARGIN_RAD inside the stops found this run. status `stops_rad`, `stops_from`
+    ("homing" | "joint_calib"). With `far=false` in zero mode they stay the file's (the
+    homing stop reads its stored angle by definition). `calibrate` and
+    `odrive_calibrate` give the file's back (a new frame).
+  - Results per joint: `stop_rad` / `far_rad` (in the frame the joint ends in:
+    measure mode = the session's `straight` frame, the values to adopt), their stored
+    values, `range_rad`, `limits_rad`. `dodo_startup.homing_table` shows both stops.
+  - Time on the robot: ~2 min (far approaches at 0.3 rad/s: foot ~2.9 rad, knee
+    ~4.9 rad).
+- **Tests** (`test_motor_homing.py`, 13): the full run checks each far stop in the
+  true frame, the range, and the session stops and band in status. Also: measure
+  mode's far stops in the kept frame, a false far stop (1 rad short: e-stop "apart",
+  the parked left leg kept), `far=false` (file limits), `far` refusal, and `calibrate`
+  restoring the file's stops. Mutations caught: no range check; no session limits
+  at the park. Suite: 343 passed, 2 skipped, 2 xfailed. Nothing committed.
+- **Not on the robot yet.** Next run: the same `home` (measure mode, now with far
+  stops). Watch the knees swing back (gantry, room behind the legs). The table then has
+  each joint's two stops in the session's `straight` frame: adopt both from the
+  sessions' means.
+
+### 2026-12-08 (l) — first homing run on the robot (measure mode): all four stops found, the current cap works
+- **User:** `motor_service` restarted with log (k)'s code, `odrive_calibrate`,
+  `calibrate --pose straight` (by eye), `tools/dodo_ctl.py home`: ran through, no
+  aborts. The user suspects the old left-knee slip and the limit e-stops had other
+  causes (not sure).
+
+  | joint | stop | joint_calib | today's `straight` frame | off | travel | push / cap Nm |
+  |---|---|---|---|---|---|---|
+  | foot_left | hi | +1.601 | +1.774 | +0.172 | 1.77 | 1.18 / 1.18 |
+  | lower_leg_left | lo | −2.781 | −3.290 | −0.509 | 3.29 | 1.05 / 1.06 |
+  | foot_right | hi | +1.601 | +1.740 | +0.138 | 1.74 | 1.18 / 1.18 |
+  | lower_leg_right | lo | −2.955 | −3.218 | −0.263 | 3.22 | 1.06 / 1.06 |
+
+- **The cap works on fw 0.6:** every push read exactly the cap (1.5 A × 0.02757 × N),
+  where the PD asked ≥ 2.5 Nm. So Set_Limits caps the current, and Get_Torques is in
+  motor-side Nm (`ODRIVE_TORQUE_IS_MOTOR_SIDE` right; joint-side would read ~N× off).
+  No joint crept at its stop (≤ 0.01 rad while pushed at ~1.1 Nm): no slip at that force.
+- **The left knee's full fold:** folded under power to −3.29 and unfolded to
+  `straight` in closed loop without a runaway or wrong-way motion. So no sign of
+  lost encoder counts / bad commutation at full fold (12-01 (b)). That was at the
+  1.5 A cap, so not a test of the full-current runaway of 11-26.
+- **The stored stops are short on the fold side, all four, by 0.14–0.51 rad.** That
+  alone explains 11-26 (e)'s over-travel e-stop: a hand fold past "stop − 0.1" trips
+  it. It is conservative for the command bands (they end well before the real stops).
+  The knees' offsets: R −0.263 (expected ~0.1–0.2 from 12-01 (d)); L −0.509
+  (expected ~0.38, 11-26).
+- **One session can't be adopted yet.** Every value carries today's by-eye `straight`
+  error (0.04–0.2 rad between sessions). All four are also 0.07–0.13 rad deeper than
+  11-26's hand-pressed `sit` plateaus in that day's frame (knees −3.16/−3.15, ankles
+  +1.64…1.67). Either today's `straight` differs from that day's, or the motor's push
+  takes up the transmission's play/compliance (~2° play suspected, 12-08 (c)/(d)),
+  which a hand push loads the other way. Either way, the motor-pushed values are the
+  ones to store: homing reads its stops that way.
+- Left/right agree to 0.07 (knees) and 0.03 (ankles): plausible by-eye noise on
+  mirror-image joints.
+- **Next (user):**
+  1. Same session, `home` again: every `prev frame` should repeat to ~0.01 rad
+     (repeatability; no slip or lost counts from the first fold).
+  2. Two or three more sessions, each with a careful `straight` (phone inclinometer
+     on thigh / shank / sole if possible); adopt each joint's mean with
+     `calibrate_joints.py --set-stop` (service stopped), then `HOMING_SETS_ZERO =
+     True`. The policy needs the zeros to ≲ 0.05 rad.
+  3. Then the far stops (knee hi, ankle lo, Nov 5's frame) may sit off by the same
+     frame error. A homing range check (touch both stops; far = fold + range) would
+     fix them from one run: not built.
+- No code changed in this entry.
+
+### 2026-12-08 (k) — homing the knees/ankles against their stops, current-capped: implemented; tested on fake drives, NOT yet on the robot
+- **User:** replace the by-eye `straight` with stepper-style homing. After
+  `odrive_calibrate`, drive each knee and ankle into its stop, detect the stop by
+  current, and take the zero from it; then the stand pose and the policy. Feet first: a
+  tucked foot lets the knee fold 0.1 rad deeper (log 12-01 (d)). Per run, use the found
+  stop minus a tolerance as the limit. **This reverses §3 "No powered homing, ever"**
+  (the user's own 2026-07-06 decision). Its reason, overloading the printed parts and
+  belts, is what the current cap addresses.
+- **Findings (code + log review):**
+  - The fold-side stops (knee lo, ankle hi = `sit`) repeat to ~0.003 rad at the knees,
+    with a light or a firm push (log 11-26 (e)). The zero-free ranges repeat to ~0.013
+    rad (12-01 (d)). Stall homing can work with stops like these.
+  - The drive itself can cap the push: CAN Simple Set_Limits (0x0F: vel_limit turns/s,
+    current_limit A, RAM only; check on fw 0.6 that it sets motor current_soft_max).
+    1.5 A ≈ 1.06 Nm at a knee and 1.18 Nm at an ankle. For comparison, each knee holds
+    1.2–1.4 Nm in the stand, and the push test held > 4 Nm. Get_Torques streams every
+    10 ms on all four drives; Iq doesn't stream on the right knee. (Velocity mode was
+    the first idea. Position mode with a leading setpoint was built instead: no
+    integrator wind-up, and the gains motor_service already sets. Lowering the drive's
+    vel_limit would starve the cascade: at the stall its torque is ≤ vel_gain ×
+    vel_limit, so it is left at 100.)
+  - **The accuracy then rests on each stop's angle in the URDF frame** (joint_calib
+    sim_lo/sim_hi). Those come from by-eye poses: Nov 5 and Nov 26 differ by up to 0.38
+    rad at the left knee's fold. Homing makes the zero repeatable, but an error in that
+    number becomes the same bias in every session. Measure each homing stop once against
+    a careful zero pose (inclinometer or jig).
+  - "Limits per run": the homed stop is the reference, so its band edge follows it
+    automatically (stop ± STOP_MARGIN). The other stop is only re-measured if homing
+    touches both. Touching both also checks the range against joint_calib's: a false
+    stall (friction, a cable, a slipped transmission) shows up as a short range.
+  - **Risk: the left knee at full fold.** Both starts from `sit` e-stopped on it. The
+    second ran away at full current 0.4 s after enable; the leading hypothesis is lost
+    encoder counts at full fold breaking the commutation (12-01 (b)). Its transmission
+    also slipped under hand handling (11-26 (e)), and neither is known to be fixed.
+    The low current cap makes a runaway during homing weak, and a direction and speed
+    check can abort it. But the unfold to `stand` afterwards runs at full current.
+- **Implemented** (user: continue; the open choices took the defaults proposed above,
+  each a one-line change in `fleet_config`):
+  - `odrive_can_joint`: `set_limits` (Set_Limits 0x0F) and `restore_limits` (to
+    `OD_JOINTS`' new `current_limit` 10 A and `vel_limit` 100, the drives' saved ones).
+  - `fleet_config`:
+    - `HOMING_STOPS`: foot_left hi, lower_leg_left lo, foot_right hi,
+      lower_leg_right lo, in that order (= `sit`'s stops).
+    - `HOMING_AFTER`: a knee needs its foot homed first and held.
+    - `HOMING_CURRENT_A` 1.5, `HOMING_SPEED_RAD_S` 0.3, `HOMING_PARK_POSE` `straight`.
+    - `HOMING_SETS_ZERO` False (below), `ODRIVE_TORQUE_CONSTANT`.
+  - `motor_service` ctl `home` (`_Homing`, a generator stepped by the 200 Hz loop),
+    while disabled, one joint at a time:
+    1. Set_Limits cap, full PD gains, setpoint preset where the joint is, closed loop
+       (refused NOT_CALIBRATED → "odrive_calibrate first").
+    2. The setpoint leads at 0.3 rad/s, never > 0.1 rad ahead. Stall = ≥ 0.05 ahead
+       and |v| ≤ 0.05 for 0.2 s.
+    3. 0.3 s of the push: its mean reading is the stop, which must not creep
+       (≤ 0.01 rad).
+    4. zero=true: the stop reads joint_calib's angle. zero=false: the frame stays,
+       and the stop is reported in it.
+    5. Back off 0.1 rad and hold. After a leg's knee, the leg goes to `straight`
+       (≤ 1 rad/s), IDLE, limits back; only then do its joints count as calibrated.
+    - E-stop (all limp, limits back, an unparked leg uncalibrated) on: moving
+      ≥ 0.1 rad the wrong way, no stop within range + 0.3 rad, creeping at the stop,
+      > 2 rad/s, a drive fault or leaving closed loop, or a timeout.
+    - `disable` cancels it without an e-stop. `enable` / `calibrate` /
+      `odrive_calibrate` are refused while it runs. `enable` and shutdown always set
+      the saved limits back (a homing cut short can't leave a weak drive behind).
+    - `status` `homing` shows the phase and, per joint: stop, travel, push vs cap, and
+      the stop in the joint's previous frame (`prev_frame_rad`, `prev_frame_off_rad`).
+  - **`HOMING_SETS_ZERO = False`**: `home` only measures (zero=false, after
+    `calibrate pose=straight`). joint_calib's knee folds are 11-05's with the foot
+    untucked (−2.955 R, −2.781 L). The tucked fold is ~0.08 deeper (R, 12-01 (d))
+    and maybe 0.38 (L, 11-26); a zero taken from them would be off by that much.
+  - `calibrate_joints.py --set-stop JOINT lo|hi RAD` writes one measured stop (raw
+    stop recomputed, the rest kept). `dodo_ctl home` follows the run and prints the
+    table. `dodo_startup --home` homes in its startup (zeros, or after the
+    `straight` calibration while measuring). sim_service answers `home` like
+    `calibrate`.
+  - Tests: `test_motor_homing.py` (11), the real service on the virtual bus against
+    FakeFleet with a new opt-in motion model (setpoint tracking, hard stops,
+    current-capped torque, Set_Limits recorded). It covers: order, the foot held
+    tucked while its knee homes, each zero = the true one, the park, cap-before-move
+    and restore, measure mode, each abort, disable, the refusals, `enable`'s limit
+    restore, `--set-stop`, the config. Mutation check: dropping the sign from the push
+    direction fails the run test. Suite: 341 passed, 2 skipped, 2 xfailed. Nothing
+    committed.
+- **Next (user, at the robot; gantry, legs free):**
+  1. `motor_service` restarted with this code, `odrive_calibrate`, a careful
+     `calibrate --pose straight` (jig/inclinometer if possible), then
+     `tools/dodo_ctl.py home`. Watch the first joint closely; `dodo_ctl disable` stops
+     it. Expect each stop's push ≈ its cap (1.06 / 1.18 Nm): that also checks that
+     Set_Limits really caps the current on fw 0.6, never verified.
+  2. Repeat over a few sessions. When a joint's `prev_frame_rad` agrees, adopt the
+     mean with `--set-stop`, then `HOMING_SETS_ZERO = True`.
+  3. Watch the left knee at full fold (the runaway of 11-26, the slip). The homing's
+     checks catch a weak runaway or a slip; if they trip there, the far stops
+     (`HOMING_STOPS` knee "hi", ankle "lo") avoid that fold.
+- **Not done:** a range check touching both stops (would re-measure the far stop each
+  run and catch a false stall); nothing run on the robot.
 
 ### 2026-12-08 (j) — `Dodo-Flat` retrain with the measured hips: RUNNING
 - **User:** start the retrain. Only the hips' values change against the 12-07 run:
