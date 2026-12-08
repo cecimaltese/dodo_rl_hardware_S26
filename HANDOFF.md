@@ -249,6 +249,33 @@ behind the CAD's (log 2026-12-04).
 
 ## 4. Log (newest first)
 
+### 2026-12-08 (h) — the armature is a placeholder; `damiao_probe.py --params` reads the hips' own rotor inertia
+- **User:** what is the armature based on? Shafeef suggested the real motors' values
+  from their datasheets, reflected through the gearing as mjlab's G1 does
+  (`g1_constants.py`: rotor inertia × gear ratio², per gearbox stage).
+- **Found: not done yet.** Every joint has 0.005 kg·m², the placeholder dodo_assets'
+  `mjcf/scene.xml` came with (2026-11-03, "of the order of a Unitree Go1 hip motor",
+  mjlab's Go1: 0.004; its comment and README say to replace it with rotor inertia ×
+  gear ratio²). unitree_rl_mjlab copies it (`dodo_constants.ARMATURE`) and `Dodo-Flat`
+  randomizes it ×0.5–2 (0.0025–0.01). The stand port keeps Isaac Lab's 0.01.
+- **Hips (DM-J4340P, 40:1):** the manual's key parameters have no rotor inertia, but its
+  register list has `Inertia` (12) and `Gr` (20), read only. mjlab's YAM arm uses
+  0.032 kg·m² for the DM-4340 (no source given; its DM-4310, 0.0018 at 10:1, implies the
+  same ~2e-5 kg·m² rotor): 6× the placeholder, above the training range.
+- **Knees/ankles (MN4004 KV300, ×25.6/×28.5):** T-Motor publishes no rotor inertia (52 g,
+  Ø44.35 mm). Estimate, a 15–20 g rotor at ~21 mm: 5–9e-6 kg·m² → ~0.003–0.006 (knee),
+  ~0.004–0.007 (ankle), plus the transmission: the placeholder is about right there.
+- Heavier hips were never tried in sim (the 12-08 (b) fault runs tripled only the knee
+  and ankle armature: no effect while standing).
+- **Added:** `tools/damiao_probe.py --params` (read only: register reads, nothing
+  written or stored): each motor's Inertia, Gr → Inertia × Gr², plus Damp, KT_Value,
+  GREF, NPP, Rs, Ls (Rs/Ls vs the manual's 880 mΩ / 360 µH check the units; the
+  manual gives none for Inertia). `test_damiao_probe.py`: a fake controller.
+- **Next (user):** `python3 tools/damiao_probe.py --params` with motor_service stopped,
+  values to Claude. Then (user's call) per-group armature in dodo_assets `scene.xml` and
+  unitree_rl_mjlab `dodo_constants.py` (`test_mjlab_policy` checks they match), a sim
+  check of the 12-07 gait policy with the real hip value, and a retrain.
+
 ### 2026-12-08 (g) — everything since `4ecb72c` committed on `main` (user)
 - **User:** the CAN drive was the issue (log (f)), fixed. Then: one commit on `main` for
   everything since the last pushed commit, `4ecb72c` (2026-11-25): the log entries
