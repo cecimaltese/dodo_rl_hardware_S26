@@ -17,6 +17,13 @@ or:    python3 dodo_rl_hardware_S26/test_sim2sim_consistency.py
 Source of truth = the **dodo_stand** run (the deployable policy). The dodo_flat run is
 sim-only and may be stale (older pose); see test_flat_pose_status.
 
+Two kinds of dodo_stand runs (2026-12-07 on): Isaac Lab's (dodo_rl Dodo-Stand-v0;
+params/env.yaml in Isaac Lab's schema, which the env.yaml checks parse: STAND_RUN, the
+newest of them) and unitree_rl_mjlab's `Dodo-Stand`, a port of the same task to MuJoCo
+with the same S26 contract in its ONNX metadata (test_mjlab_stand_contract_is_s26).
+The ONNX and behaviour checks run on the newest stand policy of either kind
+(STAND_POLICY_RUN).
+
 Known accepted residuals (do NOT affect standing; documented, not asserted):
   * env.yaml actuators set velocity_limit_sim=6.0 (a PhysX joint max-velocity). sim_env
     models only the effort clamp, not a joint-velocity clamp; standing joint speeds are
@@ -27,6 +34,7 @@ Known accepted residuals (do NOT affect standing; documented, not asserted):
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -37,6 +45,7 @@ from glob import glob
 from pathlib import Path
 
 import numpy as np
+import pytest
 import yaml
 
 # --- make `import rl_env` / `import sim_env` work however pytest is invoked ---------
@@ -87,14 +96,24 @@ ENV_TO_RL_OBS = {
 # ----------------------------------------------------------------------------------
 # ground-truth discovery / loading
 # ----------------------------------------------------------------------------------
-def _latest_run(task: str):
-    """Newest <run> dir (policies/ or dodo_rl) that has BOTH params/env.yaml and the ONNX."""
+def _is_isaaclab_run(run: Path) -> bool:
+    """Trained by dodo_rl (Isaac Lab): its env.yaml is Isaac Lab's ManagerBasedRLEnvCfg.
+    unitree_rl_mjlab's `Dodo-Stand` (the port of Dodo-Stand-v0, 2026-12-07 on) dumps
+    mjlab's config instead; its contract travels in the ONNX metadata (checked below)."""
+    with open(run / "params" / "env.yaml") as f:
+        return "class_type: isaaclab." in f.read()
+
+
+def _latest_run(task: str, isaaclab_only: bool = True):
+    """Newest <run> dir (policies/ or dodo_rl) that has BOTH params/env.yaml and the ONNX;
+    by default only Isaac Lab runs (the env.yaml checks below parse Isaac Lab's schema)."""
     hits = []
     for root in RUN_ROOTS:
         for y in glob(str(root / "**" / f"dodo_{task}" / "*" / "params" / "env.yaml"),
                       recursive=True):
             run = Path(y).parent.parent
-            if (run / "exported" / "policy.onnx").exists():
+            if (run / "exported" / "policy.onnx").exists() and (
+                    not isaaclab_only or _is_isaaclab_run(run)):
                 hits.append(run)
     if not hits:
         return None
@@ -107,8 +126,23 @@ def _load_env_yaml(run: Path) -> dict:
         return yaml.load(f, Loader=yaml.UnsafeLoader)
 
 
-STAND_RUN = _latest_run("stand")
+def _trained_on_cad_model(run) -> bool:
+    """Isaac Lab runs used the S26 USD (CAD masses). An mjlab run's params/
+    model_summary.json says which model: body 3.312 kg = CAD, 2.660 kg = the measured
+    one (dodo_assets measured-mass-com, 2026-12-04)."""
+    if run is None:
+        return False
+    summary = run / "params" / "model_summary.json"
+    if not summary.exists():
+        return _is_isaaclab_run(run)
+    return abs(json.loads(summary.read_text())["bodies"]["body"]["mass"] - 3.312) < 1e-3
+
+
+STAND_RUN = _latest_run("stand")      # newest Isaac Lab stand run: the env.yaml checks
 FLAT_RUN = _latest_run("flat")
+# The newest stand POLICY, whoever trained it: the ONNX, contract and behaviour checks.
+STAND_POLICY_RUN = _latest_run("stand", isaaclab_only=False)
+STAND_POLICY_ON_CAD = _trained_on_cad_model(STAND_POLICY_RUN)
 
 
 def _require_stand() -> dict:
@@ -315,7 +349,7 @@ def test_total_mass_reasonable():
     import mujoco
     m = _build_model(str(URDF))
     total = float(sum(m.body_mass))
-    assert abs(total - 4.7) < 0.1, f"total mass {total:.3f} kg not ~4.7"
+    assert abs(total - 4.02) < 0.05, f"total mass {total:.3f} kg not ~4.02 (weighed 2026-12-04)"
 
 
 def test_usd_asset_present_and_is_dodo_daimao():
@@ -347,11 +381,36 @@ def _onnx_io(run: Path):
 
 
 def test_onnx_io_stand():
-    if STAND_RUN is None:
+    if STAND_POLICY_RUN is None:
         skip("no dodo_stand run")
-    obs_dim, act_dim = _onnx_io(STAND_RUN)
+    obs_dim, act_dim = _onnx_io(STAND_POLICY_RUN)
     assert obs_dim == OBS_STAND.dim == 30
     assert act_dim == len(POLICY_JOINT_ORDER) == 8
+
+
+def test_mjlab_stand_contract_is_s26():
+    """A stand policy from unitree_rl_mjlab (`Dodo-Stand`, the port of Dodo-Stand-v0,
+    2026-12-07 on) carries its contract in the ONNX metadata. It must be the S26 one
+    that rl_env / sim_env hard-code, so it runs unchanged in every S26 path (OBS_STAND,
+    SimEnv, ZmqEnv) and the old policy's tests apply to it."""
+    run = STAND_POLICY_RUN
+    if run is None or _is_isaaclab_run(run):
+        skip("the newest stand run is an Isaac Lab one (its contract is the env.yaml above)")
+    c = rl_env.PolicyContract.from_onnx(str(run / "exported" / "policy.onnx"))
+    assert c.joint_order == tuple(POLICY_JOINT_ORDER)
+    assert np.allclose(c.default_pos, [DEFAULT_JOINT_POS[j] for j in POLICY_JOINT_ORDER],
+                       atol=1e-6)
+    assert np.allclose(c.action_scale, ACTION_SCALE)
+    src = rl_env._TERM_SOURCE
+    assert [src[t] for t in c.term_names] == [src[t] for t in OBS_STAND.terms]
+    assert c.obs_dim == OBS_STAND.dim == 30
+    assert c.obs_scales is None or np.allclose(c.obs_scales, 1.0)
+    assert abs(c.step_dt - SIM_DT * DECIMATION) < TOL
+    assert abs(float(c.metadata["sim_dt"]) - SIM_DT) < TOL
+    assert np.allclose(c.stiffness, KP) and np.allclose(c.damping, KD)
+    for j, e in zip(c.joint_order, c.effort_limit):
+        assert abs(e - sim_env._effort_for(j)) < TOL, j
+    assert np.allclose(c.armature, 0.01)
 
 
 def test_onnx_io_flat():
@@ -385,9 +444,9 @@ print("RESULT", z, pgz)
 def _run_stand(steps=300, order_csv=None):
     """Run the stand policy in a clean subprocess (so DODO_JOINT_ORDER is honored at
     import). Returns (base_z, proj_gravity_z) after `steps`."""
-    if STAND_RUN is None:
+    if STAND_POLICY_RUN is None:
         skip("no dodo_stand run")
-    onnx = str(STAND_RUN / "exported" / "policy.onnx")
+    onnx = str(STAND_POLICY_RUN / "exported" / "policy.onnx")
     code = _RUNNER % {"hw": str(HW_DIR), "onnx": onnx, "urdf": str(URDF), "steps": steps}
     env = dict(os.environ)
     if order_csv is None:
@@ -401,6 +460,10 @@ def _run_stand(steps=300, order_csv=None):
     return float(z), float(pgz)
 
 
+@pytest.mark.xfail(STAND_POLICY_ON_CAD,
+                   reason="the newest stand policy was trained on the CAD model (4.72 kg, COM 64 mm "
+                   "forward of the robot's): on dodo_assets' measured model it falls, as it would "
+                   "on the robot (HANDOFF 2026-11-26 (b), 2026-12-04)", strict=False)
 def test_behavior_stand_policy_stands():
     """Acceptance: with the SHIPPED POLICY_JOINT_ORDER the stand policy holds an
     upright stance (this is the real sim2sim transfer check)."""
@@ -442,6 +505,7 @@ if __name__ == "__main__":
              if k.startswith("test_") and callable(v)]
     n_pass = n_fail = n_skip = 0
     print(f"discovered: stand={STAND_RUN.name if STAND_RUN else None} "
+          f"stand_policy={STAND_POLICY_RUN.name if STAND_POLICY_RUN else None} "
           f"flat={FLAT_RUN.name if FLAT_RUN else None}\n")
     for t in tests:
         try:

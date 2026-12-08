@@ -134,11 +134,39 @@ class TestTheRobotsConfiguration:
             assert set(angles) == odrives, pose
 
     def test_reference_poses_are_inside_the_measured_stops(self):
+        """A number strictly inside the stops; "lo"/"hi" exactly ON the stop (the
+        over-travel check then sits STOP_MARGIN past it, the band as far inside)."""
         stops = real2sim.stops()
         for pose, angles in fleet_config.REFERENCE_POSES.items():
+            resolved = real2sim.resolve_pose(angles, stops)
             for j, q in angles.items():
                 lo, hi = stops[j]
-                assert lo < q < hi, (pose, j)
+                if isinstance(q, str):
+                    assert resolved[j] == (lo if q == "lo" else hi), (pose, j)
+                else:
+                    assert lo < q < hi, (pose, j)
+
+    def test_sit_folds_the_knees_and_ankles_against_their_stops(self):
+        """Knees fully folded (sim -, "lo"), ankles toe-down (sim +, "hi"). Which VALUES
+        those stops have is joint_calib.py's business, so none are pinned here."""
+        assert fleet_config.REFERENCE_POSES["sit"] == {
+            "lower_leg_left": "lo", "lower_leg_right": "lo",
+            "foot_left": "hi", "foot_right": "hi"}
+
+    def test_a_usable_reference_pose_is_left(self):
+        assert set(fleet_config.BLOCKED_REFERENCE_POSES) <= set(fleet_config.REFERENCE_POSES)
+        assert "straight" not in fleet_config.BLOCKED_REFERENCE_POSES
+
+    @pytest.mark.parametrize("pose", ["home", "straight"])
+    def test_the_stand_poses_lie_away_from_the_sit_stops(self, pose):
+        """From `sit` the ramp to a stand moves each knee/ankle AWAY from its stop."""
+        stops = real2sim.stops()
+        for j, q in assets.scene_pose(pose).items():
+            side = fleet_config.REFERENCE_POSES["sit"].get(j)
+            if side == "lo":
+                assert q > stops[j][0] + fleet_config.STOP_MARGIN_RAD, (pose, j)
+            elif side == "hi":
+                assert q < stops[j][1] - fleet_config.STOP_MARGIN_RAD, (pose, j)
 
     def test_every_joint_measured_with_stops(self):
         cals, _ = real2sim.load()
@@ -151,3 +179,24 @@ class TestTheRobotsConfiguration:
         for j, q in assets.scene_pose(pose).items():
             lo, hi = real2sim.command_band(j)
             assert lo < q < hi, (pose, j)
+
+
+class TestResolvePose:
+    """fleet_config.REFERENCE_POSES angles: numbers, or "lo"/"hi" = the measured stop."""
+
+    STOPS = {"lower_leg_left": (-3.16, 1.70), "foot_left": (-1.33, 1.64)}
+
+    def test_markers_become_the_stops_and_numbers_stay(self):
+        got = real2sim.resolve_pose({"lower_leg_left": "lo", "foot_left": "hi"}, self.STOPS)
+        assert got == {"lower_leg_left": -3.16, "foot_left": 1.64}
+        assert real2sim.resolve_pose({"foot_left": 0.0}, self.STOPS) == {"foot_left": 0.0}
+
+    def test_an_unmeasured_stop_is_refused_not_guessed(self):
+        with pytest.raises(ValueError, match="isn't measured"):
+            real2sim.resolve_pose({"foot_right": "hi"}, self.STOPS)
+        with pytest.raises(ValueError, match="isn't measured"):
+            real2sim.resolve_pose({"foot_left": "hi"}, {"foot_left": None})
+
+    def test_an_unknown_word_is_refused(self):
+        with pytest.raises(ValueError, match="neither"):
+            real2sim.resolve_pose({"foot_left": "top"}, self.STOPS)

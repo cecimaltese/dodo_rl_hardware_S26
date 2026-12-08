@@ -48,9 +48,11 @@ it while enabled is an e-stop.
 Joint calibration per session (no homing routine, on purpose: driving the ODrive
 joints into their stops under power could damage the 3D-printed parts/belts):
   * put the knees and ankles in a reference pose (fleet_config.REFERENCE_POSES:
-    `straight` = legs hanging straight on the gantry, as in the calibration's
-    zero pose), then ctl `calibrate pose=straight` maps each ODrive's current
-    reading onto that angle. The Damiaos keep their measured zeros.
+    `straight` = legs hanging straight on the gantry, by eye; `sit` = knees and
+    ankles folded against their hard stops, refused for now:
+    BLOCKED_REFERENCE_POSES), then ctl `calibrate pose=straight` maps each
+    ODrive's current reading onto that angle. A pose's "lo"/"hi" is the joint's measured stop, the very value the
+    clamps and the over-travel check use. The Damiaos keep their measured zeros.
   * `calibrate` is only accepted while DISABLED. Check the result with
     visualize_hardware.py BEFORE starting the service, or `status` after.
 
@@ -111,6 +113,7 @@ from odrive_can_joint import (AXIS_STATE_CLOSED_LOOP_CONTROL, AXIS_STATE_IDLE,
                               axis_state_name, error_names, procedure_result_name)
 from fleet_config import (DM_JOINTS, OD_JOINTS, DM_CHANNEL, OD_CHANNEL, BUSTYPE,
                           RATED_TORQUE_NM, JOINT_VEL_LIMIT_RAD, REFERENCE_POSES,
+                          BLOCKED_REFERENCE_POSES,
                           FEEDBACK_FRESH_S, JOINT_KP, JOINT_KD, joint_group,
                           ODRIVE_TORQUE_IS_MOTOR_SIDE)
 
@@ -438,7 +441,7 @@ class MotorService:
             "estop_reason": self._estop_reason,
             "all_calibrated": all(a.calibrated for a in self.adapters.values()),
             "gain_scale": self.gain_scale,
-            "reference_poses": sorted(REFERENCE_POSES),
+            "reference_poses": sorted(set(REFERENCE_POSES) - set(BLOCKED_REFERENCE_POSES)),
             "move_duration": self.move_duration,
             "loop": self.loop.stats() if hasattr(self, "loop") else None,
             "joints": joints,
@@ -579,20 +582,29 @@ class MotorService:
         measured zeros (joint_calib.py). Only while DISABLED; no default pose, so
         nobody calibrates against a pose the robot isn't in."""
         pose = args.get("pose")
+        if pose in BLOCKED_REFERENCE_POSES:
+            raise RuntimeError(f"pose={pose} is blocked: {BLOCKED_REFERENCE_POSES[pose]}")
         if pose not in REFERENCE_POSES:
+            usable = sorted(set(REFERENCE_POSES) - set(BLOCKED_REFERENCE_POSES))
             raise RuntimeError(f"say which pose the knees and ankles are in: "
-                               f"pose={'|'.join(sorted(REFERENCE_POSES))} (got {pose!r})")
+                               f"pose={'|'.join(usable)} (got {pose!r})")
         if self._enabled:
             raise RuntimeError("refusing calibrate while enabled — disable first")
-        ref = REFERENCE_POSES[pose]
         todo = {n: a for n, a in self.adapters.items() if a.is_odrive}
-        missing = sorted(set(todo) - set(ref))
+        missing = sorted(set(todo) - set(REFERENCE_POSES[pose]))
         if missing:
             raise RuntimeError(f"reference pose '{pose}' has no angle for {missing}")
+        # "lo"/"hi" against THIS service's stops (the ones it clamps and e-stops with).
+        try:
+            ref = real2sim.resolve_pose(
+                {n: q for n, q in REFERENCE_POSES[pose].items() if n in todo},
+                {n: a.stops for n, a in todo.items()})
+        except ValueError as e:
+            raise RuntimeError(f"reference pose '{pose}': {e}") from None
         busy = self._busy_drives()
         if busy:
             raise RuntimeError(f"drives still busy {busy}: wait for odrive_calibrate to "
-                               f"finish (status), then straighten the legs")
+                               f"finish (status), then put the legs in the reference pose")
         unmeasured = sorted(n for n, a in todo.items() if not a.measured)
         if unmeasured:
             raise RuntimeError(f"{unmeasured}: sign not measured (joint_calib.py); "

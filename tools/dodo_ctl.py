@@ -8,7 +8,8 @@ dodo_ctl.py — send ctl commands to the motor service (real or sim).
     python3 tools/dodo_ctl.py calibrate --pose straight
                                               # EVERY SESSION: the knees/ankles are
                                               # in that reference pose (legs hanging
-                                              # straight) — their ODrive zeros
+                                              # straight; sit is blocked for now) —
+                                              # their ODrive zeros
     python3 tools/dodo_ctl.py enable          # bumpless; unparks joints to the
                                               # safety band over ~1.5 s
     python3 tools/dodo_ctl.py disable
@@ -58,7 +59,7 @@ def main():
     ap.add_argument("cmd", help=f"one of {KNOWN} (or any cmd the service knows)")
     ap.add_argument("--pose", default=None,
                     help="calibrate: the reference pose the knees/ankles are in "
-                         "(fleet_config.REFERENCE_POSES, e.g. straight)")
+                         "(fleet_config.REFERENCE_POSES: straight)")
     ap.add_argument("--arg", type=parse_arg, action="append", default=[],
                     metavar="KEY=VALUE", help="extra argument for the command (repeatable)")
     ap.add_argument("--timeout", type=float, default=3.0)

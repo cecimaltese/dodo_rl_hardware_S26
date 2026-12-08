@@ -11,8 +11,10 @@ holds the motor and IMU services, a real-time MuJoCo stand-in for the robot, a r
 policy, and the bench and calibration tools. The robot model (URDF, MJCF, meshes, IMU
 mount) lives in [`Atarilab/dodo_assets`](https://github.com/Atarilab/dodo_assets),
 checked out next to this repo (*Machine setup*). Policies are trained elsewhere: so far
-in the S26 Isaac Lab project [`dodo_rl`](https://github.com/cecimaltese/dodo_rl), next
-by Shafeef Omar.
+in the S26 Isaac Lab project [`dodo_rl`](https://github.com/cecimaltese/dodo_rl), in
+[`unitree_rl_mjlab`](https://github.com/unitreerobotics/unitree_rl_mjlab)'s `Dodo-Flat`
+task (mjlab, from 2026-11-25: *Rehearse an mjlab policy in sim*), and next by Shafeef
+Omar.
 
 New here? Read **Status**, then **Bring-up**. `HANDOFF.md` has the history and the
 decisions behind it.
@@ -20,30 +22,33 @@ decisions behind it.
 | Property | Value |
 |---|---|
 | Joints | 8 revolute: hip roll, hip pitch, knee, ankle per leg |
-| Mass | 4.72 kg (CAD; the robot has not been weighed) |
+| Mass | 4.02 kg, weighed 2026-12-04 (the CAD says 4.72: it includes a battery, computer, camera, roof sensor and sole pads that aren't fitted) |
 | Height | base ~0.44 m in the default crouch |
 | Hip roll + pitch | Damiao DM4340P, 27 Nm |
 | Knee + ankle | T-Motor MN4004 via ODrive, geared, 9 Nm in sim |
 
-## Status (2026-11-05)
+## Status (2026-12-08)
 
 | Subsystem | State |
 |---|---|
 | **Hardware** | ✅ Every motor driver powered, CAN daisy chain continuous (repaired 2026-10-30). |
-| **ZMQ stack** | ✅ Reconciled with main's July work 2026-10-30. In sim, the stand policy balances 10 s through `sim_service` + `ZmqEnv`. ⚠️ Never run against `motor_service` on the robot. |
-| **Sim → sim (MuJoCo)** | ✅ The `dodo_stand` policy stands 30 s+. |
+| **ZMQ stack** | ✅ Reconciled with main's July work 2026-10-30. In sim, on the CAD model, the stand policy balanced 10 s through `sim_service` + `ZmqEnv`. ⚠️ On dodo_assets' measured model (2026-12-04) the stand pose that `sim_service` holds tips over before a stand policy takes over (`test_e2e_zmq`, xfail). Never run against `motor_service` on the robot. |
+| **Sim → sim (MuJoCo)** | ✅ `policies/dodo_stand/2026-12-07_12-30-22` (the S26 stand task ported to mjlab, trained on the measured model) stands 30 s in `SimEnv`. ⚠️ Strained: both hip rolls held at their stops with 27 Nm; falls with the body COM ±2 cm off or after a 0.3 m/s push forward or backward. The Isaac Lab `2026-06-30_18-44-06` (CAD model) falls on the measured model (HANDOFF log 2026-12-07). |
 | **IMU** | ✅ Verified on hardware (firmware v2): scale 0.5 % off 1 g, gyro bias ~1 °/s, ~60 Hz. ✅ Pose measured on the robot 2026-11-02 (`dodo_assets/imu_mount.json` → its URDF and MJCF `imu_link`, our `AXIS_REMAP`). The board sits off square, so the record is the exact fit (2026-11-04). ⚠️ The first live check still read 3.8° nose-down on a phone-levelled robot: pitch unresolved (HANDOFF §2 step 1, `imu_locate.py level`). |
 | **Safety layer** | ✅ In `motor_service`, in joint units: commands clamped 0.1 rad inside the measured stops, e-stop past them, velocity limit, 0.8 × rated joint torque → that motor IDLE, a silent-joint watchdog that works (it couldn't fire before 2026-11-04). ⚠️ Never exercised on hardware. |
 | **Motor control** | ✅ `motor_service` runs on the real buses (started disabled 2026-11-05: 200 Hz, 0 overruns; `enable` refused until calibrated). ⚠️ Never enabled on a motor. |
-| **Sign / zero calibration** | ✅ Measured 2026-11-05 (`joint_calib.py`: signs, zeros, stops; right hip roll fixed by hand-check) and wired into `motor_service`: Damiao zeros persistent, ODrive zeros per session from a reference pose (`calibrate pose=straight`). |
+| **Sign / zero calibration** | ✅ Measured 2026-11-05 (`joint_calib.py`: signs, zeros, stops; right hip roll fixed by hand-check) and wired into `motor_service`: Damiao zeros persistent, ODrive zeros per session from a reference pose: `calibrate pose=straight`, by eye (`sit`, against the hard stops, is blocked: HANDOFF log 2026-12-01 (b)). |
 | **ODrive gear ratio** | ✅ Measured 2026-11-05: knees 25.6, ankles 28.5 (`fleet_config.GEAR_RATIO`). |
-| **PD stand** | ✅ In sim through the robot's own stack, on a simulated gantry (`sim_service.py --scene --gantry`). ✅ On the robot, on the floor (2026-11-25): `dodo_startup.py --pose home --stance 0.1 --legs-back 0.2 --squat 0.175` (*Bring-up* step 7). ⚠️ `home` itself tips over backwards: the robot's COM sits ~5–9 cm further back over its feet than the CAD model's, most likely the cables pulling at the back of the body (HANDOFF log 2026-11-25 (b)). |
+| **PD stand** | ✅ In sim through the robot's own stack, on a simulated gantry (`sim_service.py --scene --gantry`). ✅ On the robot, on the floor (2026-11-25): `dodo_startup.py --pose home --stance 0.1 --legs-back 0.2 --squat 0.175` (*Bring-up* step 7). ⚠️ `home` itself tips over backwards: the robot's COM sits further back over its feet than the CAD model's. Measured on a board in that stand pose: 41 mm in front of the heel, 64 mm behind the CAD's. It's the robot's own mass distribution, not the cables (HANDOFF log 2026-12-04). |
+| **mjlab policy (sim)** | ✅ `policies/dodo_velocity/2026-12-07_12-15-47` (unitree_rl_mjlab `Dodo-Flat`, measured model, gait switch) through the whole stack in sim, started as on the robot (`tools/sim2sim.py --pose stand`, floor or `--gantry`): stands, steps in place (the switch, or a small turn: yaw ±0.15 → 3.3 steps/s), walks 0.31 / 0.49 m/s at 0.3 / 0.5 commanded, sideways, backward, stops; tilt ≤ 10°, joints ≤ 3.6 rad/s. Its training model is `sim_service --scene`'s (`test_mjlab_policy.py`). Its default pose `home` tips over under PD, so it starts from `stand`, its targets blended in over 0.5 s (`run_policy.py --pose stand`, 2026-12-08; straight from `stand` without the blend a joint moves at 9.4 rad/s: e-stop 5.4). ⚠️ Turns at ~1/3 of the command (HANDOFF log 2026-12-07). ⚠️ **On the robot (2026-12-08):** the takeover was smooth, then the legs moved restlessly and it fell after ~5 s (caught). In sim the same happens when the IMU arrives ≳ 25 ms later than the joint states, or with joint zeros ~0.1 rad off (hip pitch, ankles); the IMU stream itself is healthy. Next: `tools/imu_latency.py` in the PD stand (HANDOFF log 2026-12-08 (b)). |
 | **CAN udev rule** | ✅ `setup/99-dodo-can.rules` names the adapters `can_dm`/`can_od` by serial and brings them up at 1 Mbit (2026-11-04, *Machine setup*). |
 
 > ### ⛔ No policy on the robot yet
 > The PD stand comes first (*Bring-up* steps 4–7), on the gantry. A policy needs it
-> working, the IMU pitch question settled (HANDOFF §2), and `rl_env.py` adapted to
-> Shafeef's contract. A gantry stops the robot falling; it does not stop it breaking.
+> working in `stand` on the floor (it did, 2026-11-25), the IMU pitch question settled
+> (HANDOFF §2: ~3° open, the policy was trained with ±2°), and a rehearsal of the exact
+> run in `tools/sim2sim.py` (*Bring-up* step 8). A gantry stops the robot falling; it
+> does not stop it breaking.
 
 ## Architecture
 
@@ -195,7 +200,8 @@ python3 demo_combined.py --joints hip_left --amp 0.05        # then each other j
 # 6) The PD stand in the air: enable, ramp to `home`, hold. While it holds (other
 #    terminal), push each knee and ankle by hand, slowly, a little harder each time:
 #    the push test checks the gains reached the drive, the torque units, and finds
-#    the most torque the ODrive holds (current limit: ~4.9 Nm; right knee 2.1, HANDOFF §2). Then raise the gains live,
+#    the most torque the ODrive holds (current limit: ~4.9 Nm, both knees since
+#    2026-11-26; checked: > 4 Nm). Then raise the gains live,
 #    watching for buzz or oscillation, and push again at full gains.
 python3 tools/dodo_startup.py --pose home --ramp 5
 python3 tools/pd_push_test.py --joint lower_leg_left     # each knee + ankle, 30 s
@@ -214,9 +220,27 @@ python3 tools/pd_push_test.py --joint lower_leg_left     # again: cap at full ga
 #    lowers the robot (~2 cm per 0.1 rad); --stance rolls the hips outward.
 python3 tools/dodo_startup.py --pose home --stance 0.1 --legs-back 0.25 --squat 0.2 --ramp 5
 
-# 8) Only then, a policy
-python3 run_policy.py --backend zmq --task stand \
-    --policy policies/dodo_stand/2026-06-30_18-44-06/exported/policy.onnx
+# 8) Only then, a policy: the gait policy policies/dodo_velocity/2026-12-07_12-15-47
+#    (on a zero command it stands still). Its default pose `home` tips over under PD
+#    on the floor, so it starts from `stand`: --pose stand ramps to it in the air and
+#    holds it; lower the gantry until the feet carry the robot (as in step 7), ropes
+#    slack, then Enter: the policy takes over, its targets blended in from `stand`
+#    over 0.5 s (--takeover; without it its first targets trip the 5.4 rad/s e-stop).
+#    motor_service at full gains (run_policy refuses other gains than the policy's:
+#    tools/dodo_ctl.py gains --arg scale=1.0), imu_service running, motors enabled.
+#    The run ends after --steps (50 Hz) or Ctrl-C by DISABLING the motors (limp):
+#    take the weight on the gantry first. Rehearse the exact run in sim first
+#    (tools/sim2sim.py --gantry --pose stand --schedule "<the same>").
+python3 tools/dodo_ctl.py enable
+python3 run_policy.py --backend zmq --policy policies/dodo_velocity/2026-12-07_12-15-47/exported/policy.onnx \
+    --pose stand --hold-until-enter --command 0 0 0 --steps 1500          # stand still, 30 s
+#    Stepping in place: a small turn (0.15 rad/s: 3.3 steps/s, turning ~0.05 rad/s;
+#    0.1 is the gait switch's threshold, avoid it), or the switch (--step-in-place).
+python3 run_policy.py --backend zmq --policy policies/dodo_velocity/2026-12-07_12-15-47/exported/policy.onnx \
+    --pose stand --hold-until-enter --schedule "0:0,0,0; 5:0,0,0.15; 25:0,0,0" --steps 1750
+#    The stand policies (policies/dodo_stand/) are sim only: they need kp 32 / kd 3,
+#    which motor_service can't apply (`gains` scales kd by the root of kp's scale), and
+#    the 2026-12-07 port holds its hip rolls at the stops with 27 Nm (motor idle: 21.6).
 ```
 
 ### Checking a knee/ankle motor connection
@@ -252,8 +276,9 @@ output stage, or the motor connector on its board).
 The drives' own settings (current limits, encoder, CAN id and message rates, ...) live
 on each board. A new board needs the old one's. `tools/odrive_config.py` reads and writes
 them over CAN, with no USB (odrivetool >= 0.6.9 talks to the drives through SocketCAN).
-Stop motor_service first. The ankles' settings as of 2026-11-13 are in
-`setup/odrive_config/` (`backup` the knees there once both have their ids).
+Stop motor_service first. Backups in `setup/odrive_config/`: the ankles as of
+2026-11-13, the knees as of 2026-11-26. A backup holds the drive's LIVE values, so
+gains and calibration results are whatever the session had set, not the saved ones.
 
 ```bash
 python3 tools/odrive_config.py list      # serial, node, firmware; flags duplicate/missing ids
@@ -262,7 +287,15 @@ python3 tools/odrive_config.py pins --drive 7   # turn that joint: encoder pins 
 python3 tools/odrive_config.py set-node --serial <serial> --node-id 3          # dry run
 python3 tools/odrive_config.py set-node --serial <serial> --node-id 3 --write  # saves, reboots
 python3 tools/odrive_check.py --joint lower_leg_left --repeat 3   # leg closed; MOTOR MOVES
+python3 tools/odrive_config.py limits --drive 7 --like 3          # dry run: limits only
 ```
+
+- **`limits --drive D --like R`** copies only the limits (motor/inverter current,
+  torque_soft, DC and regen current, bus-voltage trips, vel_limit) from drive or file R
+  onto drive D. It prints them side by side, the joint's torque caps before and after,
+  and every other setting that differs (not written). `--write` sets them in RAM only (a
+  power-off restores the saved ones); `--save` keeps them (the drive reboots, so
+  `odrive_calibrate` and `calibrate` again). To undo: `--like` the drive's own backup.
 
 - **`set-node`** when the board's settings are right but its id isn't; **`clone --from
   <node|serial|file> --to <serial> --node-id N`** when its settings are wrong too. Clone
@@ -285,7 +318,7 @@ python3 tools/odrive_check.py --joint lower_leg_left --repeat 3   # leg closed; 
   (that script doesn't check whether another drive already has the id). Then clone over CAN as above.
 - **Afterwards:** in `visualize_hardware.py`, move the joint by hand once. It must turn
   the sim's way: `joint_calib.py`'s sign belongs to the motor and encoder, so it should
-  not change. The zero is redone every power-up (`calibrate pose=straight`).
+  not change. The zero is redone every session (`calibrate pose=straight`).
 - **odrivetool side effect:** connecting to a drive whose id another drive also has
   moves it to the lowest free id until its next power-up. The tool discovers all drives
   first, so the move always lands on a free id.
@@ -299,18 +332,102 @@ the hardware procedure runs exactly as on the robot:
 
 ```bash
 python3 sim_service.py --scene --gantry --require-enable --render
-python3 tools/dodo_startup.py --pose home        # enable, ramp to `home` in the air, hold
+python3 tools/dodo_startup.py --pose stand       # enable, ramp to `stand` in the air, hold
 python3 tools/dodo_ctl.py gantry --arg lower=0.03   # repeat until the ropes go slack
 python3 tools/dodo_ctl.py gantry --arg release=true
 python3 tools/dodo_ctl.py status                 # "sim": base height, tilt, gantry
 ```
 
-Expect `home` to settle at 0.412 m with a 3–4° forward lean (5.8° at most on landing)
-and up to 0.05 rad of knee sag under load. Without `--gantry` it starts standing in
-`--start home|straight`, already enabled. `test_sim_scene.py` runs both rehearsals.
+Expect `stand` to settle at 0.358 m with a ~2° forward lean and ~0.03 rad of knee sag
+under load. Since dodo_assets has the measured mass and COM (2026-12-04, branch
+`measured-mass-com`), `home` and `straight` tip over backwards on the floor, as `home`
+does on the robot. `stand` is the floor stand's pose (`--pose home --stance 0.1
+--legs-back 0.2 --squat 0.175` = `--pose stand`). Without `--gantry` the service starts
+standing in `--start stand` (the default), already enabled. `test_sim_scene.py` runs both rehearsals.
 `dodo_startup` ramps from the targets the service holds (`status` `target_rad`), not
 from the measured angles: under load those sag below the targets, and commanding them
 drops the PD's preload. In sim, 0.7° at the ankles tips the standing robot over.
+
+### Rehearse an mjlab policy in sim
+
+`policies/dodo_velocity/` holds velocity-tracking policies trained with mjlab
+(`unitree_rl_mjlab`, task `Dodo-Flat`, on `dodo_assets`' MJCF). Each `policy.onnx`
+carries its own contract (next section). `tools/sim2sim.py` runs one through the deploy
+stack and checks it, in one command:
+
+```bash
+python3 tools/sim2sim.py --policy policies/dodo_velocity/<run>/exported/policy.onnx
+python3 tools/sim2sim.py --policy ... --gantry --render     # hang, ramp, lower, release, walk
+python3 tools/sim2sim.py --policy ... --gantry --pose stand  # the robot's start (measured model)
+python3 tools/sim2sim.py --policy ... --schedule "0:0,0,0; 2:0.4,0,0; 8:0,0,0"
+python3 tools/sim2sim.py --policy ... --schedule "0:0,0,0; 3:0,0,0,step; 8:0,0,0"   # step in place
+python3 tools/sim2sim.py --policy ... --extra-latency-ms 10 --drop 0.02
+python3 tools/sim2sim.py --policy ... --teleop      # drive it with the arrow keys
+```
+
+**Stand still vs step in place.** A policy trained with the gait switch (contract
+`phase_gate` = `gait_switch`, unitree_rl_mjlab from 2026-11-26) does both on a zero
+command. With the switch off, the gait clock reads (0, 0) and it stands still. With
+it on (`,step` in a schedule entry, `run_policy.py --step-in-place`, Home in
+`--teleop`), the clock runs and it steps in place. Motion commands (|v_xy| + |w_z| >
+0.1) always run the clock, so a small turn also makes it step, nearly in place: the
+2026-12-07 policy at yaw 0.15 rad/s takes 3.3 steps/s and turns at ~0.05 rad/s (0.1
+itself is the threshold: the training sim stands there, the runtime steps). Its default
+schedule has a step-in-place segment from standing and one from walking. The
+2026-11-25 policy has no switch (`phase_gate` `command`): `step` is refused.
+
+The MuJoCo viewer opens only with `--render` or `--teleop` (headless by default; the
+camera follows the robot, Esc frees it). `--teleop` takes the velocity command from
+keys pressed **in the viewer window** (click it first), until you close the window or
+press Ctrl+C (or `--duration`):
+
+| key | command |
+|---|---|
+| Up / Down | vx ± 0.1 m/s |
+| Left / Right | yaw rate ± 0.2 rad/s (Left turns left) |
+| Delete / Page Down | vy ± 0.1 m/s (Delete goes left) |
+| End | stop: (0, 0, 0), stand still |
+| Home | step in place on / off (a policy with the gait switch) |
+
+Each press steps the command, and holding a key repeats it: the viewer reports
+presses but no releases. The command stays inside the policy's trained ranges. The
+report afterwards splits the run at every command change.
+
+It starts its own `sim_service.py --scene` on **private ports**, so it can't reach a
+`motor_service` running on this machine. Then it runs `dodo_startup.py --pose home
+--ramp 5`'s structure:
+1. enable;
+2. ramp from the held targets to `home` over 5 s at 50 Hz;
+3. hold, and with `--gantry` lower the robot onto its feet and release it;
+4. the policy takes over where `dodo_startup` would hold.
+
+On dodo_assets' measured model (2026-12-04) a policy whose default pose is `home`
+(every `dodo_velocity` run so far) falls in steps 2–3: `home` tips over backwards under
+PD, on the floor and when the gantry lowers it. `--pose stand` is the robot's start
+(`run_policy.py --pose stand`): steps 2–3 ramp to and hold `stand`, which stands under
+PD, and the policy's targets are blended in from it over `--takeover` seconds (0.5 by
+default with `--pose`). The 2026-12-07 policy's joints then peak at ~1 rad/s in the
+first 0.5 s. Without the blend (`--takeover 0`, or `--ramp 0 --hold 0` from the floor
+`stand`) its first targets move the joints at up to 9.4 rad/s, which the report flags as
+an e-stop (HANDOFF log 2026-12-07, 2026-12-08).
+
+It reports per segment of the command schedule the commanded vs measured velocity
+(the sim's ground truth), the tilt, the base height and the steps per second (foot
+touchdowns counted by sim_service, both feet: 0 standing still, ~3.3 at the 0.6 s
+clock). It also reports every joint's
+peak speed and torque against what `motor_service` trips on (the 5.4 rad/s e-stop,
+the 0.8 × rated motor idle). It exits 1 if the robot fell or anything would have
+tripped.
+
+The model is the training model: `sim_service --scene` clamps every actuator to its
+drive's torque (`fleet_config.DRIVE_TORQUE_LIMIT_NM`) and clamps targets only to the
+command band, as on the robot. `test_mjlab_policy.py` compares the compiled training
+model (`params/model_summary.json`) with it field by field. Three differences are
+accepted:
+- the time step: training uses 2 ms (scene.xml's), sim_service 1 ms;
+- the solver iterations;
+- the feet's contact priority, which decides nothing while the feet and floor share
+  parameters.
 
 ### Calibration: how the pieces fit
 
@@ -319,10 +436,16 @@ drops the PD's preload. In sim, 0.7° at the ankles tips the standing robot over
   calibrated from boot.
 - **ODrive (knees, ankles):** zeroed at power-up. Instead of a homing drive, which could
   overload the 3D-printed parts and belts, they are put in a reference pose by hand each
-  session (`fleet_config.REFERENCE_POSES`: `straight`, legs hanging straight on the
-  gantry; the bird sitting pose once measured), and `dodo_ctl calibrate --pose straight`
-  makes their current readings those angles. `motor_service` refuses to enable, and
-  `ZmqEnv` to run, until every joint is calibrated.
+  session (`fleet_config.REFERENCE_POSES`) and `dodo_ctl calibrate --pose <name>`
+  makes their current readings those angles. `straight` (legs hanging straight, by eye; the default of
+  `dodo_startup.py --ref-pose`) varies 0.04-0.2 rad between sessions. **`sit`** (knees
+  folded and ankles toe-down against their hard stops) is meant to replace it but is
+  BLOCKED (`fleet_config.BLOCKED_REFERENCE_POSES`; the service refuses it): both starts
+  from it e-stopped on the left knee, cause unknown (HANDOFF log 2026-12-01 (b)). Its
+  angles are "lo"/"hi", resolved to `joint_calib.py`'s stops (`real2sim.resolve_pose`).
+  `motor_service` refuses to enable, and `ZmqEnv` to run, until every joint is calibrated.
+- **The stops** in `joint_calib.py` are the 2026-11-05 ones, to be re-measured once the
+  left knee's reading is trusted.
 - **`motor_service`** talks joint units on the wire (sim radians, rad/s, joint Nm) and
   converts each joint through its `real2sim.JointCal` (sign, zero, gear ratio). Commands
   are clamped 0.1 rad inside the measured stops. The PD gains are
@@ -357,14 +480,15 @@ the torque units they report (assumed motor-side, `fleet_config.ODRIVE_TORQUE_IS
 wrong the other way would only IDLE a joint too early). **Read from the drives
 (2026-11-13):** ankles and the new left-knee board: vel_limit 100 turns/s, current
 limited at 7 A (inverter) × 0.0276 Nm/A = 0.19 Nm at the motor, so **4.9 Nm at a knee,
-5.5 Nm at an ankle**, against 2.9 / 1.4 Nm for `home`. **The right knee is set lower:**
-motor current 3 A, so **2.1 Nm**, under what `home` needs. It also has vel_limit 18 and
-a 25 V bus over-voltage trip (HANDOFF §2).
+5.5 Nm at an ankle**, against 2.9 / 1.4 Nm for `home`. The right knee had 3 A (2.1 Nm),
+vel_limit 18 and a 25 V trip until 2026-11-26; it now has the left knee's limits
+(`tools/odrive_config.py limits`, saved), and the push test holds > 4 Nm on both knees.
 
 ## The sim-to-real contract
 
-`rl_env.py` holds everything the policy knows: joint order, default pose, action scaling,
-observation layout. `run_policy.py` runs the same loop against either backend:
+`rl_env.py` holds everything the policy knows, as a `PolicyContract`: joint order,
+default pose, action scaling, observation layout, gait clock. `run_policy.py` runs the
+same loop against either backend:
 - `--backend sim`: MuJoCo in-process, lockstep (`sim_env.py`). Fast checks.
 - `--backend zmq`: through the services, in real time. Against `sim_service.py` this is the
   full rehearsal; against `motor_service` + `imu_service` it is the robot. (`real` is an
@@ -383,9 +507,32 @@ The current contract is the `dodo_stand` policy's:
   run kp 30 / kd 0.5 in MIT units, which are not Isaac Lab's units; matching the behavior is
   an open bench task.
 
-A policy with a different contract (Shafeef's, for instance) means updating `rl_env.py`
-and adding its run to `policies/`. It then has to pass the tests below before it goes near
-the robot.
+**mjlab policies** (`policies/dodo_velocity/`, `unitree_rl_mjlab` `Dodo-Flat`) bring
+their contract inside `policy.onnx` as metadata. `PolicyContract.from_onnx` reads it, and
+`run_policy.py` and `tools/sim2sim.py` pick it up by themselves (`--task` doesn't apply):
+- **Joint order:** dodo_assets' MJCF order, right leg first: `hip_r, upper_leg_r,
+  lower_leg_r, foot_r, hip_l, upper_leg_l, lower_leg_l, foot_l`. It is mapped to the
+  wire by name.
+- **Action:** `target = home + scale · action`. The scale is per joint: hips 0.099,
+  knees 0.054, ankles 0.061 rad.
+- **Default pose:** dodo_assets' `home`: hip 0, upper_leg 0.45, lower_leg −1.0, foot
+  0.55 rad. It is the pose `dodo_startup.py --pose home` ramps to, and the policy starts
+  from it.
+- **Observation (35):** `[gyro(3), projected_gravity(3), command vx,vy,wz (3),
+  gait clock (2), joint_pos − home(8), joint_vel(8), last_action(8)]`. There is no
+  base_lin_vel. The clock is (sin, cos) of 2π t / 0.6 s, with t = policy steps × 20 ms
+  since the policy took over. It reads (0, 0) while the gait is off, by the contract's
+  `phase_gate`. With `command` (2026-11-25), the gait is off while |(vx, vy, wz)| < 0.1.
+  With `gait_switch`, it is off while the step-in-place switch is off and |v_xy| + |w_z|
+  ≤ 0.1. (0, 0) means stand still; the clock with a zero command means step in place.
+- **Gains / limits:** fleet_config's kp/kd, the drives' torque limits, armature 0.005.
+  The commands are clamped to the trained ranges.
+- **On the robot:** `run_policy.py --backend zmq --policy … --hold-until-enter` ramps to
+  `home` in the air and holds while the gantry lowers it. Press Enter to start the
+  policy.
+
+Any other contract means updating `rl_env.py` and adding its run to `policies/`. It then
+has to pass the tests below before it goes near the robot.
 
 ## Files
 
@@ -396,10 +543,10 @@ the robot.
 | `imu_service.py` | IMU serial → `imu` topic. |
 | `sim_service.py` | MuJoCo as a real-time virtual robot on the same topics, with optional latency/drop injection. `--scene [--gantry]`: `dodo_assets`' scene.xml with its PD actuators, optionally hanging from a gantry. |
 | `zmq_env.py` | `ZmqEnv`, the deployment backend. Refuses to run on stale, e-stopped, disabled or uncalibrated streams. |
-| `rl_env.py` | The policy contract (`Env` base, joint order, default pose, observation layout) and `OnnxPolicy`. |
+| `rl_env.py` | The policy contract (`PolicyContract`: joint order, default pose, observation layout, gait clock; read from an mjlab `policy.onnx` or the S26 constants), the `Env` base and `OnnxPolicy`. |
 | `sim_env.py` | `SimEnv`: in-process MuJoCo. Also re-exports `URDF_PATH`. |
 | `assets.py` | Where the robot model is: the `dodo_assets` checkout next to this repo (or `DODO_ASSETS`). Every model path is spelled there. |
-| `run_policy.py` | The policy runner, for either backend. |
+| `run_policy.py` | The policy runner, for either backend: command `--schedule`, `--hold`/`--hold-until-enter` after the ramp, `--pose`/`--takeover` (start from another pose, blended in), `--record` (every step's observation, action and raw samples to .npz), peak speed/torque vs the trip limits at the end. |
 | `fleet_config.py` | **The** robot config: motors, ids, buses, joint limits, torques, boot pose. Edit it here only. |
 | `damiao_joint.py`, `odrive_can_joint.py` | One joint each, behind an identical interface. |
 | `imu_protocol.py` | Nicla wire protocol: line formats, scaling, `AXIS_REMAP`, baud detection. |
@@ -411,9 +558,9 @@ the robot.
 | `imu_check.py`, `imu_sniff.py` | IMU acceptance test; raw dump, range cross-check, `--axes`. |
 | `imu_locate.py` | Measures the IMU mount (three poses + a ruler) and writes, from `dodo_assets/imu_mount.json`, the IMU blocks of its URDF and MJCF, its README rows and our `AXIS_REMAP`; `refit [--exact]` re-solves from the stored poses; `check --live` verifies on the robot. |
 | `setup/99-dodo-can.rules` | udev rule: the two USB-CAN adapters → `can_dm` / `can_od` by serial, up at 1 Mbit. |
-| `tools/` | `dodo_ctl.py` (ctl CLI), `dodo_startup.py` (power-on ritual without a policy; the PD stand, its pose adjusted with `--legs-back`/`--squat`/`--stance`), `pd_push_test.py` (push a held joint by hand: real stiffness vs kp, torque units, the ODrive's torque cap), `odrive_check.py` (one drive's calibration, logged: is the motor connected?), `zmq_echo.py` and `zmq_hz.py` (topic echo and rate). |
+| `tools/` | `dodo_ctl.py` (ctl CLI), `dodo_startup.py` (power-on ritual without a policy; the PD stand, its pose adjusted with `--legs-back`/`--squat`/`--stance`), `pd_push_test.py` (push a held joint by hand: real stiffness vs kp, torque units, the ODrive's torque cap), `odrive_check.py` (one drive's calibration, logged: is the motor connected?), `zmq_echo.py` and `zmq_hz.py` (topic echo and rate), `sim2sim.py` (an mjlab policy through the whole stack on a private sim_service, checked), `damiao_probe.py` (which Damiao motors answer on can_dm: one register read each, read only), `imu_latency.py` (listens only: how late the IMU is vs the joint states, per pitch joint, the gyro vs the fused orientation, the IMU pitch vs the legs' joint angles, and motor_service's own delay from the drives' raw CAN frames; in the PD stand, rocking the robot by hand; `--save` keeps the raw data). |
 | `demo_combined.py` | Sine-drive any joints through the full service stack. |
-| `policies/` | The reference `dodo_stand` run the tests use. |
+| `policies/` | The `dodo_stand` runs (Isaac Lab, CAD model; its mjlab port, measured model) and the mjlab `dodo_velocity` runs (`exported/policy.onnx` + `params/`); `policies/README.md` lists them. |
 | `docs/zmq.md` | ZMQ topic and schema spec. |
 | `docs/imu_locate.md` | Bench procedure for measuring the IMU pose. |
 | `HANDOFF.md` | Current state, decisions, history. |
@@ -433,7 +580,10 @@ service stack against a synthetic robot plus the stand policy through it
 python-can's virtual bus against a fake fleet (`test_motor_watchdog.py`),
 boot-calibration math, IMU parsing, the IMU mount measurement against a simulated IMU
 (`test_imu_locate.py`), the fleet config, and the Isaac Lab ↔ MuJoCo contract
-(`test_sim2sim_consistency.py`). The PD stand runs through `sim_service --scene`
+(`test_sim2sim_consistency.py`). The mjlab policies: their contract, their training
+model against `sim_service --scene`'s, and a `tools/sim2sim.py` run that must stand,
+walk and turn without tripping anything (`test_mjlab_policy.py`). The PD stand runs
+through `sim_service --scene`
 (`test_sim_scene.py`), and `test_dodo_startup.py` covers its pose adjustments. The ZMQ
 tests use free ports, so they're safe on the robot machine with `motor_service` up.
 There is one known failure: `test_behavior_wrong_order_falls`. The stand policy also
@@ -453,7 +603,7 @@ controller, Shafeef's standing policy, and later walking (onboard compute + batt
    the Damiao gains to the kp 32 / kd 3 behavior.
 5. Shafeef's standing policy: adapt `rl_env.py`, rehearse it on `sim_service`, settle the
    IMU's ~3° pitch question (HANDOFF §2), then the gantry.
-6. Merge `merge-zmq-dev` into `main`.
+6. ~~Merge `merge-zmq-dev` into `main`~~ (done: `main` contains it).
 
 ---
 

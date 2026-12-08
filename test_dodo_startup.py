@@ -133,10 +133,18 @@ def com_mm():
 
 
 class TestComOverTheFeet:
-    def test_home_is_over_the_rear_half_of_the_foot(self, com_mm):
-        # 40 mm of the 95 mm sole: the PD stand's sag (knees ~0.05 rad) carries it to
-        # ~the middle once loaded. The robot is further back still: it tips backwards.
-        assert com_mm(HOME) == pytest.approx(40.5, abs=1.0)
+    def test_home_is_behind_the_heel(self, com_mm):
+        # dodo_assets' measured COM (2026-12-04): `home` puts it 28 mm behind the heel,
+        # so it tips over backwards, in the model as on the robot.
+        assert com_mm(HOME) == pytest.approx(-28.4, abs=1.0)
+
+    def test_stand_key_is_the_floor_stand(self, com_mm):
+        # scene.xml's `stand` = the knobs the robot stands with. Rigid: 36 mm in front
+        # of the heel; the PD stand's sag carries it to the 41 mm measured on the robot
+        # (board + scale, dodo_assets README).
+        stand = assets.scene_pose("stand")
+        assert stand == pytest.approx(ds.adjust_pose(HOME, legs_back=0.2, squat=0.175, stance=0.1))
+        assert com_mm(stand) == pytest.approx(35.8, abs=1.0)
 
     def test_legs_back_moves_it_forward_3_5_mm_per_hundredth(self, com_mm):
         for x in (0.05, 0.1, 0.2):

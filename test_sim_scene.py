@@ -36,8 +36,8 @@ from sim_service import (GANTRY_CLEARANCE_M, GANTRY_ROPE_M, GROUPS, SCENE_DT,
                          SimService, build_scene_model)
 
 STARTUP = Path(__file__).resolve().parent / "tools" / "dodo_startup.py"
-HOME_Z = 0.412          # pd_stand.py's settled base height in `home` (0.4121 m)
-MAX_TILT_DEG = 8.0      # pd_stand.py: about 6 deg in `home`
+STAND_Z = 0.358         # pd_stand.py's settled base height in `stand` (0.3582 m)
+MAX_TILT_DEG = 8.0      # pd_stand.py: 2.3 deg in `stand`
 
 _spec = importlib.util.spec_from_file_location("dodo_startup", STARTUP)
 dodo_startup = importlib.util.module_from_spec(_spec)
@@ -183,12 +183,13 @@ class TestSceneImu:
 
 class TestPdStand:
     def test_on_the_floor_through_dodo_startup(self):
-        """Straight legs on the floor -> dodo_startup ramps to `home` and holds."""
-        with service(start="straight") as svc:
-            out = finish(startup("--pose", "home", "--ramp", "1.5", "--hold-secs", "2"))
+        """Standing on the floor -> dodo_startup ramps to `stand` and holds. (Since the
+        measured COM, 2026-12-04, `straight` and `home` tip over backwards on the floor.)"""
+        with service(start="stand") as svc:
+            out = finish(startup("--pose", "stand", "--ramp", "1.5", "--hold-secs", "2"))
             t = svc.track
-        assert "ramp to 'home'" in out
-        assert t["base_z"] == pytest.approx(HOME_Z, abs=0.01), t
+        assert "ramp to 'stand'" in out
+        assert t["base_z"] == pytest.approx(STAND_Z, abs=0.01), t
         assert t["max_tilt_deg"] < MAX_TILT_DEG, t
         assert t["max_target_err_rad"] < 0.1, t
 
@@ -200,11 +201,11 @@ class TestPdStand:
             try:
                 st = ctl.request("status")["sim"]
                 hang = st["base_z"]
-                assert hang == pytest.approx(0.4468 + GANTRY_CLEARANCE_M, abs=0.005)
+                assert hang == pytest.approx(0.4368 + GANTRY_CLEARANCE_M, abs=0.005)
                 assert st["gantry"]["taut"] == 4 and not st["gantry"]["released"]
 
-                p = startup("--pose", "home", "--ramp", "1.5", "--hold-secs", "7")
-                time.sleep(2.5)                         # ramped to `home`, in the air
+                p = startup("--pose", "stand", "--ramp", "1.5", "--hold-secs", "7")
+                time.sleep(2.5)                         # ramped to `stand`, in the air
                 st = ctl.request("status")["sim"]
                 assert st["base_z"] == pytest.approx(hang, abs=0.005)   # still hanging
                 for _ in range(6):                      # pay out 12 cm of rope
@@ -217,13 +218,12 @@ class TestPdStand:
             finally:
                 ctl.close()
             t = svc.track
-        assert t["base_z"] == pytest.approx(HOME_Z, abs=0.01), t
+        assert t["base_z"] == pytest.approx(STAND_Z, abs=0.01), t
         assert t["max_tilt_deg"] < MAX_TILT_DEG, t
 
     def test_pose_adjustments_reach_the_service(self):
         """--legs-back / --squat / --stance on the command line: in the air, the service
-        holds adjust_pose(home). (Not on the floor: the model would tip over forwards
-        with these, since its COM is CAD's, not the robot's.)"""
+        holds adjust_pose(home). In the air: it checks the flags, not a stand."""
         with service(start="straight", gantry=True, auto_enable=False):
             ctl = ipc.CtlClient()
             try:

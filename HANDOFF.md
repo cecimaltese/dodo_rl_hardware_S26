@@ -20,14 +20,15 @@ plain USB serial, so `imu_check.py` and `imu_locate.py` also run from a Mac with
 Nicla plugged into it (`--port /dev/cu.usbmodem*`). Setting up a machine: README
 *Machine setup*.
 
-**Resuming on any machine.** Until `merge-zmq-dev` is merged, `main` still has the
-pre-merge ROS2 stack and its old docs, so work from the branch:
+**Resuming on any machine.** Work on `main` (it contains `merge-zmq-dev`). The robot
+model is dodo_assets' measured one (log 2026-12-04 (b)), on the fork's branch until it
+is merged into Atarilab's:
 ```bash
 git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hardware_S26
-git switch merge-zmq-dev
-git clone https://github.com/Atarilab/dodo_assets.git ../dodo_assets   # the robot model
+git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
+    ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 181 passed, 1 known failure, 1 skip (2026-11-05)
+.venv/bin/python -m pytest   # 326 passed, 2 skipped, 2 xfailed (2026-12-08)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -48,7 +49,8 @@ contract it was trained with. `motor_service` + `imu_service` are the robot,
 2. The real joint limits.
 3. A simple PD standing controller on the robot (joint-space PD to the default pose).
 4. Shafeef trains a standing policy; deploy it through `ZmqEnv`.
-5. Walking. Probably needs onboard compute (a Jetson) and a battery: later.
+5. Walking. Onboard compute: a Raspberry Pi 5 (4 GB) is being tried first, powered from
+   the 24 V tether (user, 2026-12-01; log (e)). The battery comes later.
 
 ---
 
@@ -101,21 +103,64 @@ the robot yet.
    model's, most likely the cables pulling at the back (log 2026-11-25 (b)). Next: lift
    the cable bundle while it stands (tips forwards = cables), route the cables up to the
    gantry, re-find the stand; the IMU pitch rules out joint zeros.
-   **Open before step 7: the RIGHT KNEE's current limit.** Read over CAN 2026-11-13
-   (`tools/odrive_config.py`). Ankles and the new left knee: vel_limit 100 turns/s, so the
-   velocity cap (vel_gain × vel_limit) doesn't bind; the current does, inverter 7 A ×
-   0.0276 Nm/A = 0.19 Nm at the motor, **4.9 Nm at a knee (×25.6), 5.5 Nm at an ankle
-   (×28.5)**, vs 2.9 / 1.4 Nm for `home`. **The right knee (396A347A3331) is set to motor
-   current 3 A (hard 4.4 A) → 2.1 Nm**, under 2.9. Its vel_limit is 18 (cap 3.5 Nm at
-   kd 0.8), DC current +2.5 A, bus trips 20–25 V (a 24 V supply plus regen can pass 25 V).
-   Proposal (not done; who set these, and why?): give it the others' current (10 / 18 A),
-   DC (±2000) and trip (6–30 V) settings over CAN, keeping its index search. The push test
-   (`tools/pd_push_test.py`, step 6) then confirms gains, torque units and the plateau.
+   **~~The right knee's current limit~~ — done 2026-11-26 (log (f)):** it had 3 A
+   (2.1 Nm), vel_limit 18, DC +2.5 A, trips 20–25 V; `tools/odrive_config.py limits
+   --drive 7 --like 3 --save` gave it the left knee's (10 A → inverter 7 A = 4.9 Nm,
+   vel_limit 100, 6–30 V), keeping its index search. Push test: both knees > 4 Nm.
+   **`sit` is BLOCKED (2026-12-01 (b), (c)); calibrate `straight`.** Next: find the left
+   knee's fault, re-measure the stops, unblock `sit`, rehearse sit → `home` on the
+   gantry, then a stand-up from the floor (torque is no longer the blocker: ~3.1 Nm
+   peak per knee in the model at the −80 mm COM, log (e)). Open: the left knee's
+   transmission slips under hand handling (log (e)): check it mechanically.
 7. **Shafeef's standing policy** (roadmap 4): adapt `rl_env.py` to its contract, add the
    run to `policies/`, rehearse on `sim_service`, then the gantry. Before it runs on the
    robot, settle the IMU's pitch (below).
-8. **Merge `merge-zmq-dev` into `main`** once the team has looked at it (on origin; a
-   fast-forward). Until then, fresh clones land on the old docs.
+   **2026-11-25 (log (c)): an mjlab velocity policy** (`unitree_rl_mjlab` `Dodo-Flat`,
+   `policies/dodo_velocity/`) already runs through this stack in sim: its contract comes
+   with its `policy.onnx` (`rl_env.PolicyContract`), `tools/sim2sim.py` checks it, and
+   `test_mjlab_policy.py` holds its model to `sim_service --scene`'s. On the robot it
+   would start like `dodo_startup.py --pose home --ramp 5`:
+   `run_policy.py --backend zmq --policy … --hold-until-enter`. An mjlab policy from
+   Shafeef would use the same path if it carries the same metadata.
+   **2026-11-26 (log): the training config has a gait switch** (stand still vs step
+   in place on a zero command), more domain randomization and mild observation noise.
+   No policy has been trained with it yet; the next `Dodo-Flat` run will be the first.
+   **2026-12-04: retrain on dodo_assets `measured-mass-com`** (4.02 kg, measured COM,
+   no sole pads, key `stand`; log 2026-12-04 (b)). Both vendored policies are trained
+   on the CAD model and would not stand on the robot. Before the run, in
+   unitree_rl_mjlab: train around `stand`, not `home`, and set the base height to match.
+   **2026-12-07 (log): both retrained on the measured model, every other training
+   parameter unchanged (user)**, so around `home` and the S26 default, not `stand`:
+   `policies/dodo_velocity/2026-12-07_12-15-47` (`Dodo-Flat`) and
+   `policies/dodo_stand/2026-12-07_12-30-22` (the S26 stand task, ported to mjlab).
+   In sim the gait policy stands, walks and steps in place (switch, or yaw ≥ 0.15),
+   but it has **no safe start on the floor:** `home` tips over under PD, and taking
+   over straight from `stand` trips the 5.4 rad/s e-stop in the first 0.07 s. Next,
+   the user's call: retrain around `stand`, or add a soft takeover (blend the first
+   0.3–1 s of policy targets in; it worked in a scratch sim2sim). The stand port
+   stands only strained (hips at their stops, 27 Nm) and can't run under motor_service.
+   **2026-12-08 (log): the start is `stand` with a soft takeover** (`run_policy.py
+   --pose stand`, 0.5 s; user: test before any retrain). In sim2sim nothing trips
+   (≤ 1 rad/s at the takeover). The robot run: README *Bring-up* step 8. The stand
+   policies stay sim only.
+   **2026-12-08 (b) (log): on the robot the takeover worked, then the legs moved
+   restlessly and it fell after ~5 s.** In sim that takes an IMU ≳ 25 ms later than
+   the joint states, or joint zeros ~0.1 rad off; the streams themselves are healthy.
+   Next: `tools/imu_latency.py` in the PD stand, then the policy with `--record`.
+   **2026-12-08 (c) (log):** the IMU isn't late, but the joints read the body's rocking
+   ~55–65 ms after the IMU (gentle rocking; maybe the feet rocking). The tool now times
+   motor_service from the raw CAN frames; next: rock firmly, `--save`.
+   **2026-12-08 (d) (log):** motor_service is fast (CAN → states ~3–5 ms); the joints
+   carry only 20–34 % of the body's rocking: compliance, play or the feet, not a delay.
+   Next: the policy with `--record`; a push check per joint on the gantry.
+   **2026-12-08 (e) (log): recorded run: it stood still 22 s in the policy's own stance
+   (same as sim, right leg out ~9°)**; a push tipped it over the heels and the catch
+   step (6.8 rad/s) tripped the 5.4 rad/s over-speed e-stop. IMU likely ~3° nose-down.
+   **2026-12-08 (f) (log): a third run fell hard; since then the two LEFT hip Damiaos
+   (0x01, 0x02) don't answer on CAN** (the right pair and the ODrives do): wiring/power
+   on the left, `tools/damiao_probe.py` to check.
+8. ~~**Merge `merge-zmq-dev` into `main`**~~ — done: `main` contains it (work on `main`
+   since 2026-11-25).
 
 **IMU, for step 7:** the exact-fit record is in `dodo_assets` once the PR from
 `victor-hucklenbroich/dodo_assets` branch `imu-exact-fit` is merged (2026-11-05); until
@@ -126,7 +171,9 @@ Two phone-levelled placements still disagree by ~3° in pitch (11-02 reads 0°, 
 training (the policy observes the body frame, so the mount rotation cancels in sim) and
 the PD stand doesn't use the IMU. It matters only through `AXIS_REMAP` on the robot: one
 careful level with `imu_locate.py level` running, then `measure --skip-position --exact`
-if it still reads ~3°. Optional: weigh the robot (the CAD says 4.72 kg).
+if it still reads ~3°. Weight: **4.02 kg** (precision scale, 2026-12-04; the CAD says
+4.72 kg). Whole-robot COM in the floor-stand pose: 41 mm in front of the heel, 64 mm
+behind the CAD's (log 2026-12-04).
 
 ---
 
@@ -151,14 +198,22 @@ if it still reads ~3°. Optional: weigh the robot (the CAD says 4.72 kg).
   against the hard stops (the user's "tuck"), then a short startup move to a working pose.
 - **ODrive zero per session from a named reference pose** (2026-11-05,
   `fleet_config.REFERENCE_POSES`, `dodo_ctl calibrate --pose <name>`; no default, so
-  nobody calibrates against a pose the robot isn't in). On the gantry: `straight`. The
+  nobody calibrates against a pose the robot isn't in). Since 2026-11-26: `sit` (below);
+  before, `straight` on the gantry. The
   placeholder `BOOT_POSE_RAD` (URDF limits, 20° off the real knee stop) and July's
   raw-frame `JOINT_LIMITS_RAD` are gone; the stops come from `joint_calib.py`.
-- **Reference pose = a bird SITTING pose** (user + Shafeef, 2026-11-05): Damiao readings
-  saved there, the ODrive joints against physical stops. A stand-up from it is
-  hardcoded first (or trained into the policy later). Still to confirm: whether the
-  URDF's q = 0 moves with it. The recommendation is no: keep the URDF frames and give
-  the sitting pose measured URDF angles (`BOOT_POSE_RAD`).
+- **Reference pose = a bird SITTING pose** (user + Shafeef, 2026-11-05; implemented
+  2026-11-26 as `sit`, ODrive half only): **Damiao readings saved there (agreed, NOT
+  done: no sitting hip/thigh angles are recorded yet)**, the ODrive joints against
+  physical stops (knees "lo", ankles "hi"). Saving the Damiao angles is not re-zeroing:
+  their stored zeros stay (log 2026-12-01 (b)). The URDF frames stay; the knee/ankle angles
+  ARE the measured stops in `joint_calib.py` (`real2sim.resolve_pose`), never separate
+  numbers, so a calibration at `sit` can't disagree with the clamps / over-travel
+  check. User's requirement: from the stops the ODrives may only be driven AWAY from
+  them. `test_motor_watchdog.py` checks that for every SETPOINT only; it can't show
+  which way a motor really turns, and the two e-stops of 2026-11-26 mean the requirement
+  is NOT shown to hold on the left knee (log 2026-12-01 (b)). A stand-up from it is
+  hardcoded first (or trained into the policy later).
 - Safety: `|torque| > 0.8 × rated` → that one motor IDLE (torque normalized 0–1 of rated);
   full e-stop on fault, over-speed, over-travel, silent feedback or a stalled command
   stream.
@@ -175,6 +230,14 @@ if it still reads ~3°. Optional: weigh the robot (the CAD says 4.72 kg).
   go to `dodo_assets` by PR (the user's fork: `victor-hucklenbroich/dodo_assets`).
   The reference policy stays in `policies/`. Everything is meant to move to Atarilab.
 - Policy training → **Shafeef trains it** (2026-10-30). This repo owns sim2real + hardware.
+- **Retraining on the measured model (2026-12-07, user):** only the model data
+  changes; every other training parameter stays (so `home` stays the gait policy's
+  default pose, and the 12-04 notes to train around `stand` and rescale the DR were not
+  applied). The S26 stand task is **ported to mjlab** (`Dodo-Stand`) rather than
+  installing Isaac Lab (user's choice).
+- **Test the 12-07 policies before any retrain (2026-12-08, user):** the gait policy
+  starts on the robot from `stand`, blended in (`run_policy.py --pose stand`); no
+  retrain around `stand` for now.
 - IMU pose → **one record, `imu_mount.json` in `dodo_assets`** (2026-11-01; moved
   2026-11-05). `imu_locate.py` generates the URDF's `imu_link`/`imu_joint`, the MJCF's
   `imu_link` body, `AXIS_REMAP` and the README's IMU rows from it; never edit those by
@@ -185,6 +248,1196 @@ if it still reads ~3°. Optional: weigh the robot (the CAD says 4.72 kg).
 ---
 
 ## 4. Log (newest first)
+
+### 2026-12-08 (g) — everything since `4ecb72c` committed on `main` (user)
+- **User:** the CAN drive was the issue (log (f)), fixed. Then: one commit on `main` for
+  everything since the last pushed commit, `4ecb72c` (2026-11-25): the log entries
+  2026-11-25 .. 2026-12-08 (f) and their code, tests, tools, vendored policies and the
+  two knee ODrive config backups. Left out: `run2.npz` (the robot recording of log (e),
+  data, in the repo root, untracked). Not pushed. unitree_rl_mjlab's Dodo task is still
+  uncommitted (its own repo).
+- Also fixed here: *Resuming* pointed fresh clones at `merge-zmq-dev` (older than `main`)
+  and at Atarilab's dodo_assets (no measured model, so the tests fail); §2 step 8 (the
+  merge) marked done; README *Next steps* likewise.
+
+### 2026-12-08 (f) — third policy run: a hard fall; afterwards both LEFT hip Damiaos are silent
+- **User:** ran the policy again: a hard fall (the calibration, the user thinks). Then
+  `motor_service.py` dies at start: `TimeoutError: Register 10 not received within
+  1.0s` in `DamiaoJoint.__init__` → `ensure_control_mode("MIT")`. It doesn't say which
+  motor (the first that doesn't answer).
+- **Checked (receive only, plus one register read per Damiao; nothing enabled):**
+  - `can_dm`'s USB adapter was re-created: its counters restarted (1 frame each way),
+    so it was unplugged or reset in the fall; the udev rule brought it back up at
+    1 Mbit. The bus is fine: ERROR-ACTIVE, no errors, frames are acknowledged.
+  - ODrives (`can_od`): all four heartbeat, axis_error 0, IDLE.
+  - **Damiaos (new `tools/damiao_probe.py`): hip_left (0x01) and upper_leg_left (0x02)
+    NO REPLY; hip_right (0x05) and upper_leg_right (0x06) answer, MIT mode.** Both left
+    hip motors at once: their shared power or CAN connection (the chain from the right
+    pair to the left one, or the left pair's power), pulled or broken in the fall.
+- **Next (user, robot powered down first):** the left hip's CAN and power connectors and
+  cables, the two motors' LEDs, the left hip for mechanical damage; the USB cable of the
+  Damiao adapter. Then `tools/damiao_probe.py` (all four answer), and before any policy:
+  the calibration and `visualize_hardware.py` (a fall can shift a printed part).
+- `tools/damiao_probe.py` (read only: one register read per motor; exit 1 if one is
+  silent). Hardware-only, not in the test suite. Nothing committed.
+
+### 2026-12-08 (e) — second policy run on the robot (recorded): it stands still like in sim; a push tips it over the heels and the catch step trips the over-speed e-stop
+- **User:** `run_policy.py ... --pose stand --hold-until-enter --command 0 0 0 --steps 1500
+  --record run2.npz`: it stood, "very tilted to its left", stable until a slight push
+  (photos `../policy_stand1.jpeg`, `../policy_stand2.jpeg`). Recording: 25.6 s, 50 Hz,
+  observation and state ages ≤ 2 ms.
+- **It stands like in sim.** After ~2 s of settling, 22 s completely still (mean joint
+  speed 0.002 rad/s, body ~0.2 deg/s). The stance is the policy's own: the same run in
+  sim (`run_policy --record` on an in-process sim_service) holds the same joint angles
+  within 0.01–0.07 rad (hip roll L/R +0.02/−0.16 robot, +0.03/−0.17 sim; the thighs split
+  0.60/0.51 vs 0.63/0.48), roll +1.6° vs +1.3°. The "left tilt" is that stance (right
+  leg out ~9°), not a robot fault. Pitch 9.5° vs sim 7.5°.
+- **IMU pitch:** IMU pitch + the legs' pitch-chain sum = +3.3° here (sim, same stance:
+  −0.3°), +3.4° and +1.5° in the two PD stands (logs (c), (d)), and the phone-levelled
+  checks of 11-02/11-04 read 3.2–3.9° nose-down. So the IMU very likely reads ~3° nose-
+  down: `imu_locate.py level`, then `measure --skip-position --exact` (§2). The policy
+  tolerates ±4° in sim: not the failure, but cheap to fix.
+- **The push** (~24.9 s): the body pitched back from +9.6° to −5.6° in 0.7 s while
+  −(pitch-chain) went from +6° to +9..+14°: the legs bent forward, so the feet rolled
+  back onto their heels (~20°). Knee and ankle torques stayed ≤ 2 Nm and ≤ 1 Nm. Then
+  a fast catch step: **lower_leg_left 6.8 rad/s, foot_right 5.5 rad/s, over
+  motor_service's 5.4 rad/s e-stop**: the recording ends there (e-stop, motors limp).
+  Whether the step would have caught it is unknown. In training only transients went
+  over 5.4 (12-07: spawn, a stop); nothing limits it.
+- **What changed since the first run** (restless, fell in ~5 s, no recording): most
+  likely the joint calibration (by-eye `straight`, 0.04–0.2 rad between sessions; in sim
+  ~0.1 rad at the hip pitches or ankles makes it restless or fall, ≤ 0.05 doesn't).
+- **Options (the user's calls):** a repeatable calibration (jig for `straight`, then the
+  static check after each one); for push tests, a higher over-speed e-stop (the drives
+  allow more: Damiao MIT encoding ±10 rad/s, ODrive vel_limit ~24 rad/s at the joint)
+  or a retrain with a joint-speed limit; the retrain around `stand` (12-04 notes) with a
+  symmetric stance, encoder bias ~±0.1 rad and IMU mount ±4°.
+- Nothing committed; no code changed in this entry.
+
+### 2026-12-08 (d) — second `imu_latency` run: motor_service is fast; the body moves where the encoders can't see
+- **User:** PD stand `--pose home --stance 0.1 --legs-back 0.15 --squat 0.175` (a little
+  straighter, so it could be rocked harder without tipping), rocking 6.8 deg/s rms. No
+  `--save`.
+- **motor_service pipeline** (drives' raw CAN frames → motor_states, receive only):
+  median 2.4–4.6 ms, p95 ~5 ms on every joint that moved (knees, ankles; hip rolls with
+  few frames). The large maxima (up to 0.9 s) are frames overwritten before a publish (two
+  in one 5 ms period), matched to a later equal value: not delays. **No software delay.**
+- **IMU vs joints:** "IMU late by" −39 ms (corr 0.77; was −54 at 3.9 deg/s), angles
+  −46 ms (0.95). Per joint: hip pitch shares 0.01 (no signal), knees 0.03 / 0.10 (corr
+  0.21 / 0.37), ankles 0.16 / 0.23 (0.58 / 0.67). **The joints carry 0.20 / 0.34 of the
+  body's pitch motion** (sim rigid 0.55). The lag shrinks with firmer rocking (a delay
+  wouldn't), and the static mismatch changed with the pose (+3.4° at legs-back 0.2,
+  +1.5° at 0.15; zero errors wouldn't): **most of the body's rocking goes through
+  something the encoders don't see** — compliance or play between motor and link
+  (belts/gears, 3D-printed links) or the feet rocking (the stance stands them on their
+  inner edges). Not a delay: the 12-08 (c) "joints late" reading was this.
+- **Sim, a spring in series with each knee and ankle motor** (scratch fault model):
+  100 Nm/rad: share 0.44, static +1.1°, lag +6 ms; 50: 0.36, +2.8°, +2 ms; 25: the PD
+  stand itself falls. The policy stands still with 50 and 100. So linear compliance
+  gives the static mismatch and part of the share, not the negative lag nor the
+  failure: the robot's is less linear (play with friction, or the feet).
+- **Ruled out now:** IMU delay, motor_service delay, IMU units/frames/tilt. **Left:**
+  the mechanics the model doesn't have (compliance, play, feet) and the joint zeros,
+  which the policy (rigid model, ±0.03 rad encoder bias) has little margin for.
+- **Next:** (1) the policy again with `run_policy.py ... --record run2.npz` (caught as
+  before): per joint target vs measured shows the real actuator response under the
+  policy's own commands (delay, stiffness, play, saturation) and which joints start the
+  oscillation. (2) On the gantry, PD stand in the air with `visualize_hardware.py`:
+  push each shank and foot gently; a real link moving visibly more than the model's
+  (which follows the encoders) is compliance or play in that transmission.
+- Nothing committed; no code changed in this entry.
+
+### 2026-12-08 (c) — `imu_latency` on the robot: no IMU delay; the joints lag the body; tool extended
+- **User:** PD stand `dodo_startup.py --pose home --stance 0.1 --legs-back 0.2 --squat
+  0.175` (= `stand`) on the floor, gentle rocking. Output: imu 67.7 Hz; rocking 3.9 deg/s
+  rms (small); **"IMU late by" −53.9 ms** (corr +0.69, poor) and −65.0 ms from the angles
+  (corr +0.92); gyro vs fused orientation gain 0.86–0.98, corr 0.92–0.99, lag ~0 (the
+  IMU is consistent); **static pitch: IMU +5.16°, chain sum −1.78°, mismatch +3.38°.**
+- **Static (user):** the nose was visibly down in that stand, so the IMU's 5° is real and
+  the +3.4° is the legs' pitch-joint calibration (~0.06 rad summed per leg), not the IMU
+  mount. In sim, play loaded to one side by the weight shows the same way (2° per knee
+  and ankle: +2.2°), so part of it may be play.
+- **Dynamic:** the IMU isn't late; the joints read the rocking ~55–65 ms after the IMU.
+  In sim that is the signature of joint states arriving ~50 ms late (−42..−44 ms, corr
+  1.00, every joint alike, at both rocking sizes), and the policy then falls in 2.4 s
+  at 13.6 steps/s: the video. But on paper the pipeline is fresh: ODrive frames are
+  drained by motor_service's reader thread, the Damiao feedback by damiao_motor's 1 ms
+  poller, the ODrives' encoder bandwidth is 1000 rad/s (backups in `setup/odrive_config`)
+  and their input mode is set to passthrough at every enable.
+  - The backups store **`foot_right` with `input_mode` 3 (POS_FILTER, 20 rad/s)**, the
+    others 1, and `vel_integrator_gain` 0.02 on both ankles: both overridden over CAN at
+    enable, so not active, but worth saving as passthrough / 0.
+  - The rocking was small and the soles stand on their inner edges (`--stance`): in
+    sim only ~56 % of the body's rocking is in the joints (the rest its soft foot
+    contact). Feet rocking on the floor would read as a "lag" without any delay.
+  - Play alone doesn't do it: in sim, preloaded 1–4° of play at knees and ankles (or 2°
+    on every joint) neither shifts the lag nor upsets the policy (it stands still).
+- **`tools/imu_latency.py` extended:** per pitch joint its share of the body's rocking
+  and its lag (where a delay comes from; the shares' sum flags foot rocking); **the
+  motor_service pipeline timed from the drives' raw CAN frames** (receive only: can_od
+  encoder estimates, can_dm feedback; per joint how long a new reading takes to reach
+  motor_states; needs the robot moving); `--save` for the raw data. Checked in sim
+  and on synthetic streams (`test_imu_latency.py`: a 2 ms and a 50 ms pipeline delay).
+- **Next, on the robot:** the same stand, rocked firmly (≥ 10 deg/s rms) with the soles
+  flat, `tools/imu_latency.py --seconds 15 --save rock2.npz`; a phone level on the body
+  roof for the static pitch. The CAN timing says whether motor_service is late; the
+  per-joint lags say where.
+- Suite: 326 passed, 2 skipped, 2 xfailed. Nothing committed.
+
+### 2026-12-08 (b) — first gait-policy run on the robot: restless legs, falls after ~5 s; which gaps do that in sim
+- **User, on the robot** (`run_policy.py ... --pose stand`, on a table in the gantry
+  frame; video `../velocity_policy_run.mp4`, 6.7 s): the soft takeover worked. Then
+  the legs moved "somewhat uncontrollably", it stayed up a few seconds and fell; the
+  user caught it at ~5 s. In the video: a fore-aft split stance (left leg back, right
+  forward), the body rolling and dipping, the right foot shifting, a quick step at
+  ~4.2 s and ~4.8 s, then the fall; held, the legs kept moving. In sim2sim the same
+  run stands still (0.015 rad/s mean joint speed).
+- **The live streams are healthy** (a passive listen to the running services, nothing
+  sent): imu 68.4 Hz, evenly spaced (largest gap 18 ms), no lost messages, quaternion
+  valid throughout, gravity from the quaternion and from the accelerometer within
+  0.01°, gyro noise ~0.002 rad/s; motor_states 200 Hz. The velocity conversions
+  (sign, gear ratio) match the positions' in code. So no stream, unit or frame bug.
+- **Which robot-vs-sim gaps reproduce it** (sim2sim, private ports, `--pose stand`,
+  standing still 15 s; scratch fault injection in sim_service; mean joint speed,
+  nominal 0.015 rad/s):
+
+  | injected | result |
+  |---|---|
+  | IMU tilt ±4° (pitch), 3° (roll) | stands |
+  | knees ±0.1 rad off; hip roll 0.08 / 0.04 | stands (tilt up to 16°) |
+  | 20 ms action delay; armature ×3, friction 0.3 Nm (knees/ankles); floor μ 0.3 | stands |
+  | joint states AND imu 20–30 ms late | stands; 40 ms: trips (13.6 rad/s) |
+  | joint states alone 30 ms late | stands, 19× the motion; 50 ms: falls |
+  | **imu alone 10–20 ms late** | stands |
+  | **imu alone 25 ms late** (or 68 Hz + 25) | **steps at 9–10 steps/s, falls in 1.2–4.4 s** |
+  | **hip pitch zeros −0.1 rad** (−0.05, −0.07: stand) | **5 steps/s, falls in 2.4 s** |
+  | ankles +0.1 rad (+0.05 stands); ankles −0.1 | restless (9×); −0.1: the PD stand itself tips |
+  | imu 68 Hz + 15 ms late + hip pitch −0.05 + ankles +0.05 | trips (7.4 rad/s), restless |
+
+  Training had none of the decisive ones: no observation delay (only 0–8 ms on the
+  actions), encoder bias ±0.03 rad, IMU mount ±2°. The by-eye `straight` calibration
+  of knees and ankles moves 0.04–0.2 rad between sessions (log 2026-11-26 (e)).
+- **The IMU's real delay is unknown.** Polled request/response (~11 ms round trip,
+  BHY2.update()) at 68 Hz, it is likely later than sim_service's (100 Hz, none); the
+  cliff is ~15 ms later than that.
+- **`tools/imu_latency.py`** (new; listens only): in the PD stand on the floor, rocking
+  the robot by hand, it lines the gyro's pitch rate up with minus the legs' pitch-chain
+  rate (upper_leg + lower_leg + foot: with flat soles the body's pitch is minus their
+  sum). Reports how late the IMU is vs the joint states, the gyro against the fused
+  orientation's rate (gain, corr, lag per axis) and the static pitch mismatch (IMU pitch
+  + chain sum: 0 with flat soles on a level floor). In sim: +8..+10 ms with no IMU delay
+  (soft foot contact), +33..+35 with 20 ms (+ the 100 Hz spacing); a 0.05 rad ankle
+  error shows as +2.7°. `test_imu_latency.py`.
+- **`run_policy.py --record FILE.npz`** (new): every policy step's observation, action,
+  command, the joint states and IMU sample it used and their ages. Test against an
+  in-process sim_service.
+- **Next, on the robot:** (1) `dodo_startup.py --pose stand` on the floor, then
+  `tools/imu_latency.py` while rocking it gently fore and aft: the IMU delay and the
+  pitch mismatch. (2) The policy again with `--record`. Then, by the numbers: shorten
+  the IMU path (stream from the firmware instead of request/response), recalibrate
+  the zeros (the pitch mismatch: the legs' pitch chain or the IMU mount), and/or
+  retrain with IMU/joint observation delay (mjlab: per term, in 20 ms steps), encoder
+  bias ~±0.1 rad and IMU mount ±4°, around `stand` (training parameters: the user's
+  call).
+- Suite: 324 passed, 2 skipped, 2 xfailed. Nothing committed.
+
+### 2026-12-08 — the gait policy's robot start: `stand` with a soft takeover (`run_policy.py --pose stand`)
+- **User:** no retrain for now: test the two 12-07 policies first. Asked what to run
+  for each, and assumed the gait policy needs the soft takeover. It does.
+- **The stand policies stay sim only.** Both need kp 32 / kd 3 on every joint, which
+  motor_service can't apply: `gains scale=s` gives s·kp and √s·kd of fleet_config's
+  150 / 1.5 and 50 / 0.8, never more (log 2026-11-26 (b)). The 12-07 port also stands
+  with its hip rolls held at their stops with 27 Nm, past motor_service's motor idle
+  (21.6). Standing on the robot is the gait policy at a zero command.
+- **`ZmqEnv(start_pose=, takeover_s=)`, `run_policy.py` and `tools/sim2sim.py`
+  `--pose NAME --takeover S`:**
+  - `--pose` (a dodo_assets keyframe): the startup ramp goes to it and the hold holds
+    it, instead of the policy's default pose. `hold_default_pose` is now
+    `hold_start_pose`.
+  - `--takeover S` (0.5 with `--pose`, else 0): for S seconds the targets sent are
+    held + smoothstep(k / n)·(policy's − held). Held = the targets last sent before the
+    policy (the hold's), else the service's (status `target_rad`). Not the measured
+    angles, as the 12-07 scratch wrapper had: for the ramp's reason, a sagging knee
+    would drop the preload. The policy runs and observes throughout; its stats start
+    at the takeover. `--backend sim` refuses both.
+  - **Gains check** (`ZmqEnv.reset`, before anything moves): a policy that carries its
+    PD gains (an mjlab contract) is refused when the service reports other kp / kd
+    (±2 %). Bring-up step 4 starts motor_service at `--gain-scale 0.3`; the policy was
+    trained at full gains.
+- **sim2sim** (private ports; schedule: stand 5 s, yaw 0.15 10 s, step in place 5 s,
+  stand 4 s):
+  - Floor (`--pose stand`), gantry (`--gantry --pose stand`: ramp in the air, lower,
+    release, hold 2 s) and floor with 10 ms latency + 2 % drops: all OK. Stands still;
+    3.3–3.4 steps/s at yaw 0.15 (turning 0.04–0.06 rad/s) and with the switch;
+    drift ≤ 0.03 m/s; tilt ≤ 10°; joints ≤ 2.2 rad/s (latency: 3.1); torques ≤ 9.4 Nm
+    at the hip rolls, ≤ 3.8 at the knees.
+  - The first 0.5 s after the takeover: joints ≤ 1.0 rad/s (blend 0.3 s: 1.5; 1 s:
+    0.5). Straight from `stand` without it: 9.4 (log 2026-12-07).
+  - The default tour (step in place, walk 0.3 / 0.5, turn, sideways, back) from
+    `--pose stand`: OK, the 12-07 numbers, joints ≤ 3.6 rad/s.
+- **The robot run** (README *Bring-up* step 8): motor_service at full gains,
+  imu_service, `odrive_calibrate` + `calibrate --pose straight` (every power-up),
+  `dodo_ctl enable` on the gantry, then `run_policy.py --backend zmq --policy
+  policies/dodo_velocity/2026-12-07_12-15-47/exported/policy.onnx --pose stand
+  --hold-until-enter --command 0 0 0 --steps 1500`. Press Enter once the feet carry it.
+  Then the same with `--schedule "0:0,0,0; 5:0,0,0.15; 25:0,0,0" --steps 1750`. Every
+  run ends (steps or Ctrl-C) by disabling the motors: take the weight on the gantry first.
+- **Still open before it:** the IMU pitch (§2: ~3°; the policy's IMU-mount DR is ±2°).
+- **Tests:** `test_mjlab_policy.py` `TestStartFromAPose`: the blend; against an
+  in-process sim_service the ramp to `stand` and the blended targets step by step; the
+  gains refusal; run_policy's options. And `test_sim2sim_starts_from_stand_with_a_soft_takeover`.
+  Suite: 321 passed, 2 skipped, 2 xfailed (as on 12-07, plus these 5).
+- Not done: anything on the robot; commits.
+
+### 2026-12-07 — both policies retrained on the measured model: `Dodo-Flat` (gait) and the S26 stand task, ported to mjlab
+- **User:** retrain the available gait and standing policies with the new model data
+  (dodo_assets `measured-mass-com`, checked out next to the repos), every other
+  training parameter exactly the same. One policy for standing, one gait-based velocity
+  policy; with the latter, a small turning command should make it step in place.
+  Whatever occupied the GPU could be killed: nothing did (only the desktop).
+- **Stand policy: ported to mjlab, user's choice.** The S26 stand policy is dodo_rl's
+  Isaac Lab `Dodo-Stand-v0`, and Isaac Lab isn't installed here. Installing Isaac Sim
+  5.0 + Isaac Lab v2.2.1 (what the 06-30 run used, ~15–20 GB) needs NVIDIA's EULA
+  accepted, which auto mode refused to do unasked. Asked: the user chose "port it to
+  mjlab" (same rewards, observations, action, gains and pose, on the measured MJCF;
+  MuJoCo instead of PhysX) over installing. As before, its kp 32 / kd 3 can't run
+  under motor_service (log 2026-11-26 (b)). dodo_rl itself is unchanged.
+- **`Dodo-Stand` (unitree_rl_mjlab, untracked like the rest of the Dodo task):**
+  `src/tasks/velocity/config/dodo/stand_env_cfgs.py`, `stand_mdp.py`, `stand_rl_cfg.py`,
+  `stand_runner.py`; README *1c*. Every task number is the 06-30 run's resolved
+  config (its `params/env.yaml`, `agent.yaml`; `_STAGE = 0`, the stage it was trained
+  in): obs 30 without noise, action scale 0.5 in Isaac Lab's PhysX joint order (an
+  ordered joint action: mjlab's own always uses the model's order), PD 32 / 3,
+  27 / 9 Nm, armature 0.01, no passive joint damping, default pose 0 / 0.2 / −0.5 /
+  0.3, dropped from 0.5 m (±5 cm, yaw ±0.2), 5 ms × 4, 20 s, zero command, the 14
+  reward terms with Isaac Lab's formulas and weights, body-contact termination,
+  PPO 128/64/64, entropy 0.008, 256 envs, 1500 iterations, seed 42. Not carried
+  over (no MuJoCo equivalent): PhysX's 6 rad/s joint velocity limit, static/dynamic
+  friction 0.8/0.6 (one coefficient: 0.8), PhysX solver settings. The old USD had
+  convex hulls of the CAD meshes (with the battery/computer/camera shells and the
+  pads), and its left hip had mass 0; dodo_assets has boxes.
+- **The port checks out:** trained on the CAD model (`40033e4`, extracted to a
+  scratch dir, `DODO_ASSETS`) it reproduces the Isaac Lab run: reward 56.9 vs 58.6,
+  joint deviation as small, and in SimEnv the same character as the Isaac Lab
+  policy: stands with ≤ 2.5 Nm, holds with the body COM ±2 cm off, falls to a
+  0.3 m/s push forward/backward (stage 0 has no pushes), not sideways.
+- **On the measured model the S26 default pose can't stand:** body level, soles
+  flat, the whole-robot COM is 28 mm BEHIND the heels (CAD: 41 mm in front). Same
+  for `home` (−28.4 mm); `stand` +35.8 mm. Run `2026-12-07_12-30-22` (14 min) stands:
+  0 of 50 fall in 30 s in the training sim, ~4° tilt, no drift; SimEnv the same,
+  30 s. But it stands far from its default pose: both hip rolls held against their
+  ±0.35 rad stops at the full 27 Nm (targets ±2 rad beyond the stops), legs
+  staggered, left ankle −0.55 rad (toes up). The L1 joint-deviation penalty makes
+  that cheaper than a symmetric crouch like `stand`. It falls with the body COM
+  ±2 cm off or after a 0.3 m/s fore/aft push. On the robot those hip torques would
+  also trip motor_service's motor idle (21.6 Nm), on top of the 32/3 gains it
+  can't apply.
+- **It can't take over from a PD-held default pose:** `test_e2e_zmq`'s stand test
+  (sim_service holds the S26 default, then ZmqEnv) has the robot ~18° into a
+  backwards fall at the hand-over. It stands when it acts from the drop (SimEnv,
+  training).
+- **This repo, for the port:** `run_policy.on_simenv_model(contract)`: `--backend sim`
+  (SimEnv: the S26 joint order, software PD 32 / 3) now takes an ONNX contract with
+  exactly that order and those gains, so the port runs there; other mjlab policies are
+  still refused. `test_sim2sim_consistency.py`: the Isaac Lab yaml checks look only at
+  Isaac Lab runs (`_latest_run(isaaclab_only=True)`), the stand ONNX checks take the
+  newest stand run of either kind, and its behaviour test is xfail only for a run
+  trained on the CAD model; new `test_mjlab_stand_contract_is_s26`.
+  `test_mjlab_policy.py::test_the_mjlab_stand_port_runs_in_process`. `test_e2e_zmq`:
+  the stand test's xfail reason (above). `policies/README.md`.
+- **Gait policy: `Dodo-Flat` run `2026-12-07_12-15-47`**, vendored in
+  `policies/dodo_velocity/` (2048 envs, 4000 iterations and seed 42 as the 11-25 run;
+  the config file says 5001; 1 h 50 min). Changes, all forced by the model data:
+  `dodo_constants.HOME_BASE_HEIGHT` 0.4168 → 0.4068 (`home`'s base height in the new
+  scene.xml; the spawn and the `base_too_low` threshold follow), and the leg
+  pseudo-inertia DR without the now massless `foot_sole_*` (a zero inertia crashed it).
+  Default pose (`home`), DR (still sized for 4.7 kg), rewards and PPO are untouched. The
+  12-04 notes (train around `stand`, rescale the DR) were NOT applied: the user asked
+  for every other parameter to stay the same. The config is the repo's current one,
+  so this is also the first run with the 11-26 additions (gait switch, gravity in the
+  IMU frame, more DR, milder noise, 20 % zero commands): the 11-25 run had none of them
+  (diff the two `params/env.yaml`).
+- **Why retrain:** the 11-25 policy on the measured model (training sim, nominal) falls
+  2–3 times in 12 s whatever the command, standing included; with today's code on the
+  CAD model it stands, walks and turns without a fall.
+- **Training sim** (`scripts/eval_dodo.py`, nominal): stands (0 steps/s, body pitched
+  7.5° forward, left ankle 0.25 rad less dorsiflexed than `home`: its way of getting
+  the COM over the feet), steps in place with the switch (3.3 steps/s), walks
+  0.33 / 0.52 m/s at 0.3 / 0.5, sideways 0.16 at 0.2, backward −0.21 at −0.2, turns
+  0.21 rad/s at 0.6 (a third, as before: no hip yaw). Joint speeds ≤ 4.1 rad/s. With
+  DR + latency (64 robots): no falls, 0.28 / 0.46 m/s, turns 0.30 at 0.6; joint speeds
+  over 5.4 rad/s in 9 of 64 robots (12 of 112 000 env steps), only in the first 3 s
+  after the randomized spawn (up to 10.6) and at the final stop (6.9). (11-25, with
+  less DR: 2 of 64.)
+- **Stepping in place by turning (the user's use):** the clock runs when |v_xy| +
+  |w_z| > 0.1. Yaw ±0.15 rad/s: 3.2 steps/s, turning ±0.05 rad/s, drifting ~2 cm/s;
+  ±0.3: 3.2 steps/s, ±0.10 rad/s; 0.12: 3.3 steps/s. Under DR 3.3 steps/s, turning
+  ±0.05–0.13 rad/s. **Exactly 0.1
+  is the threshold:** the training sim stands there, the runtime steps
+  (`rl_env.gait_on` compares the float32 command with a float64 0.1). Use ≥ 0.15, or the
+  switch (`--step-in-place`).
+- **sim2sim** (`tools/sim2sim.py`, private ports):
+  - The default start (floor, `stand`, 5 s ramp to `home`, 2 s hold) falls in the ramp,
+    before the policy acts. So do 0.5 / 1 / 2 s ramps (0.5 s + the 0.3 s settle: 41°
+    at the handover) and `--gantry --hold 0` (on its back by the handover).
+  - **`--ramp 0 --hold 0`** (the policy takes over from the PD-held `stand`): default
+    schedule as in training: 0.31 / 0.49 m/s, sideways 0.16, backward −0.21, turns
+    0.23 at 0.6, steps in place at 3.2 steps/s, tilt ≤ 10.8°. Small yaw: ±0.15 / ±0.3 →
+    3.3 steps/s, turning ±0.03–0.04 / ±0.09 rad/s; 0.1 → 3.2 steps/s (the threshold,
+    above). **But it trips:** its first targets move
+    the joints from `stand` to its pose at up to 9.4 rad/s (upper_leg_left) 0.03–0.07 s
+    after the takeover (e-stop 5.4). Afterwards < 0.35 rad/s standing, < 2.3 stepping.
+  - Tried in a scratch wrapper, NOT in the repo: blending the policy's targets in from
+    the joint angles at the takeover over 0.3–1 s (q0 + smoothstep(t / T)(target − q0))
+    avoids it: peaks 0.8–1.8 rad/s, stands, steps in place, "OK". Deploying it would
+    need that in run_policy / ZmqEnv (robot-facing), or a retrain around `stand`.
+- **Tests:** `test_mjlab_policy.py`: the model-identity test passes on the new run;
+  `test_sim2sim_stands_walks_and_turns` is xfail (strict) while the vendored policy is
+  measured-model + `home` (`HOME_UNHOLDABLE`, reason above). Full suite: 316 passed,
+  2 skipped (the step-in-place refusal: the new policy has the switch; the stale flat
+  run), 2 xfailed (this one and `test_e2e_zmq`'s stand test).
+- **unitree_rl_mjlab `scripts/eval_dodo.py`:** the steps/s now count contact rising
+  edges. `compute_first_contact` compares a float32 contact time, summed from
+  `data.time` (never reset), with dt: past ~16 s of sim time it misses touchdowns that
+  start in an env step's first substep, with the gait locked to the clock all of one
+  foot's (e.g. 1.6 instead of 3.2 steps/s). In training only `soft_landing` (weight
+  −0.001) uses it; not changed.
+- Not done: anything on the robot; dodo_rl; commits (both repos uncommitted).
+
+### 2026-12-04 (b) — dodo_assets `measured-mass-com`: the model now has the measured mass and COM
+- **User:** pose of the board test = `dodo_startup.py --pose home --stance 0.1
+  --legs-back 0.2 --squat 0.175 --ramp 5`, cables hanging as usual, no gantry. Then:
+  put the changes into dodo_assets and save them off this machine, for retraining.
+- **dodo_assets, branch `measured-mass-com`** (from `imu-exact-fit`), commit `33ffe0b`,
+  **pushed to the fork** `victor-hucklenbroich/dodo_assets` (no PR opened). Details in
+  its README, "Mass and centre of mass":
+  - `body` 2.660 kg (robot 4.02 minus the CAD legs + IMU, 1.360 kg).
+  - Body COM x −60.1 mm (CAD +40.0), fitted so that the PD stand in `stand` (scene
+    gains, settled) puts the whole-robot COM 41.0 mm in front of the heel.
+  - Body COM z 43.6 mm and the inertia tensor are a parts estimate: two hip-roll
+    Damiaos (0.375 kg, cylinders on the roll axes at x −73.5) plus 1.91 kg spread like
+    the body shell, shifted to the COM. Diagonal 0.027 / 0.023 / 0.033 kg·m² (CAD
+    0.0037 / 0.0030 / 0.0053); ixz −0.005. Unmeasured, maybe ±50 %.
+  - The sole pads are gone: `foot_sole_*` are massless frames on the foot's underside
+    (names kept: mjlab's FOOT_GEOMS, sole sites, LEG_BODIES use them), the foot boxes
+    end there, every height is 10 mm lower (`home` 0.4068, `straight` 0.4368).
+  - `body.STL`: the battery + tray, computer, camera, roof sensor + plate + screws
+    removed (visual only).
+  - New scene key **`stand`** = adjust_pose(home, legs_back 0.2, squat 0.175, stance 0.1),
+    base 0.3651.
+  - Model PD stand: `stand` stands (settles at 0.358 m, 2.3° tilt, survives 5 N);
+    `home` AND `straight` tip over backwards. `straight` was never tried on the
+    robot's floor.
+  - `check_models.py` OK; the XML also parses with a strict parser (ElementTree). An
+    XML comment must not contain `--`: MuJoCo accepts it, `assets.scene_pose` doesn't.
+- **This repo, to match:**
+  - `sim_service --start` and `tools/sim2sim.py --start` now default to `stand`
+    (sim2sim choices + stand).
+  - Updated tests: total mass 4.02, ≥ 9 view meshes, gantry hang 0.4368, the PD floor
+    and gantry rehearsals through `--pose stand`. `test_home_is_behind_the_heel`
+    (−28.4 mm) replaces the rear-half test; new `test_stand_key_is_the_floor_stand`
+    (stand = the knobs; 35.8 mm rigid).
+  - **xfail**: the two `dodo_velocity` checks (model identity, sim2sim walk), only
+    while the vendored policy's training model has the CAD body (3.312 kg), and the
+    S26 stand policy's two stand checks (trained on the CAD model; it falls).
+  - Suite: 313 passed, 1 skipped, 4 xfailed. All 9 that failed passed on the old model
+    (checked with `DODO_ASSETS` = a worktree of `imu-exact-fit`).
+  - README (sim rehearsal).
+  - `dodo_startup.py`'s default `--pose` is still `home` (robot-facing, unchanged).
+    `--pose stand` = the floor-stand flags.
+- **Before retraining (unitree_rl_mjlab, untracked Dodo config; not touched here):**
+  - `dodo_constants.HOME_JOINT_POS` / `HOME_BASE_HEIGHT` (0.4168): train around
+    `stand` (base 0.3651) or at least fix the height (`home` is 0.4068 now). In the
+    measured model `home` tips over backwards, and the deployment ramps to the policy's
+    default pose before it takes over.
+  - `env_cfgs`: the DR is "scaled to a 4.7 kg robot". Rescale for 4.02. Also
+    randomize the body's inertia (only legs get pseudo-inertia now): it's an estimate.
+  - mjlab reads `../dodo_assets` as checked out: it is on `measured-mass-com` here.
+    Shafeef's machine needs that branch (or the PR to Atarilab, which would also bring
+    `imu-exact-fit`).
+
+### 2026-12-04 — weighed: 4.02 kg; whole-robot COM measured: 41 mm in front of the heel
+- **User:** fitted are the CAN adapters, the e-stop and the ODrive boards (all in the
+  weight) and the IMU. NOT fitted: battery, onboard computer, camera, roof sensor, sole
+  pads. So the 12-01 guesses hold, and the CAD carries 0.70 kg of parts that aren't on
+  the robot.
+- **Geometry (user, ruler):** hip pitch → knee 200 (model 200), knee → ankle 190–200
+  (200), ankle → underside 43 (39 without the model's 10 mm pad, 49 with it), ankle →
+  heel 34 (34), → toe 61 (61), hip pitch → roof 142 (144), → rear 110 (110), → front
+  154 (152). Standing in pose A (below): the hip pitch axis is ~87 mm in front of the
+  heel, about 1 cm behind the toe tip (model 88), and the knee 48 mm behind the heel
+  (model 48). **The kinematics are right.** The 43 vs 39 is the only open question
+  (4 mm).
+- **Weight: 4.02 kg** on a precision scale. The 12-01 bathroom-scale 2.7 kg was wrong.
+  4.02 kg fits the knee readings (the model needs ~4.0 kg for 2.85 Nm), so the 12-01
+  doubt about the ODrive torque scale is mostly withdrawn (still not proven).
+- **COM on a board:** an open box on two supports, the front one on the scale, which
+  was tared with the box on it. W 4.02 kg, F 2.85 kg, L 220 mm, h 115 mm (rear support
+  → heels). F × L / W − h = **41 mm in front of the heel (±4 mm)**: 7 mm in front of
+  the ankle axis, 43 % along the 95 mm sole.
+  - User: pose A (`dodo_startup.py --pose home --stance 0.1 --legs-back 0.2 --squat
+    0.175 --ramp 5`), the cables hanging as in every floor stand, no gantry at all.
+    So the 41 mm includes the tether's usual effect. The robot alone sits slightly
+    further forward: lifting the cables tipped it a little forwards (11-26 (d)). A
+    reading with the cables held up would give the robot alone.
+  - The CAD model puts the COM at 105 mm from the heel in that pose, past the toe
+    (95), so the real COM is **64 mm further back** (not 80 as 11-26 (d) estimated).
+- **The model, made to match** (PD stand in sim at fleet gains; legs as in CAD, 1.41 kg;
+  `body` = 2.61 kg with its COM x moved from +40 to −62 mm):
+  - It reproduces the robot's three stands: pose A stands, B (`--legs-back 0.25
+    --squat 0.2`) stands (COM 55 mm from the heel), `home` falls backwards.
+  - It predicts ankles +0.26 Nm and knees 3.37 Nm. The robot read −0.36 / 2.85 on
+    11-26. Those readings both fit a COM ~15 mm further back (26 mm from the heel).
+    The cables hung the same way, so the likelier cause is the by-eye `straight` zero,
+    which shifts between sessions by 0.04–0.2 rad (11-26 (e)). In the model, 0.05 rad
+    at both ankles moves the COM 18 mm and pitches the body 2.9°; at both knees, 9 mm and
+    2.9°. Joint friction is the other candidate. **Check:** in one session on the board,
+    take the scale reading, `dodo_ctl status` and a phone level on the roof together.
+- **The body/leg mass split stays unknown,** and a second pose can't measure it. With
+  either split matching pose A, B/C/D differ by < 1 mm (legs 1.1…2.3 kg → body COM x
+  −61…−84). Only weighing a leg would settle it; the CAD's legs are the default.
+- **For the corrected model (dodo_assets, not done):**
+  - Total 4.02 kg, body COM x ≈ −62 mm.
+  - Body inertia: unknown (12-01: the CAD's doesn't match its mesh). Estimate it from
+    the parts, then randomize.
+  - Remove the sole pads, and the roof unit / camera / battery / computer shells from
+    the visual mesh.
+  - COM height: not measured. A tilted-board reading would give it.
+  - Then re-find the default pose and fold it into the gait-switch retrain.
+- **For the Pi (log 12-01 (e)):** 100 g at the front of the box moves the COM about
+  5 mm forwards (it sits ~46 mm behind the hip axis in pose A). Weigh what goes on.
+- Not changed: dodo_assets, code, policies. Scratch scripts only.
+
+### 2026-12-01 (e) — onboard Raspberry Pi 5: plan and measurements (nothing built, no code changed)
+- **User:** mount a Raspberry Pi 5 (4 GB, GeeekPi Armor Lite V5 cooler) to replace the 3
+  USB cables (2 CAN adapters, Nicla). No battery yet: the Pi runs from the 24 V tether
+  too. Has LM2596S adjustable buck modules. Wants control, and perhaps a policy, on it.
+- **Recommended, not decided by the user yet:**
+  - Power: LM2596 for a short bench test only (motors off). For the robot, a 5 V
+    (5.0–5.2 V), >= 5 A converter rated for >= 36 V in, because the ODrives' trip lets
+    the rail reach 30 V (e.g. Pololu D36V50F5). Pi 5 power boards limited to 24 V in are
+    out. Tap 24 V BEFORE the e-stop, so it cuts the motors, not the Pi. Where the
+    e-stop sits in the wiring isn't recorded: check.
+  - Stock on 2026-12-02 (the user found no deliverable D36V50F5):
+    - TME had 41 D36V50F5 (POLOLU-4091), per FindChips; TME's own page blocks scripts.
+    - EXP-Tech had 30 D24V50F5 (6–38 V, 5 A; its live page). It also listed the
+      D36V50F5 and the 5 V D42V55F5 (5–60 V, ±3 %, 5–8 A; Pololu item 5571, not 5572,
+      which is 5.3 V) as orderable, stock not confirmed.
+    - Fallback: Mean Well DDR-30G-5 (9–36 V, 5 V 6 A, DIN rail, ~120 g; ~€24 at
+      Schukat, Farnell and TME).
+  - OS: Ubuntu Server 24.04 (the PC's Python 3.12). Its Pi kernel 6.8.0-1068-raspi ships
+    `gs_usb` and `cdc-acm` (package file list); 4 KB pages per Ubuntu's kernel config.
+    Raspberry Pi OS has `gs_usb` too, but 16 KB pages.
+  - All services AND the policy on the Pi. The PC only connects over SSH, with
+    everything in tmux. Not the policy on the PC over Wi-Fi: a 0.5 s command gap is an
+    e-stop. The PC's eno1 is free; its Wi-Fi is WPA-Enterprise.
+- **Measured on this PC (i9-10900K; nothing measured on a Pi yet):**
+
+  | what | result |
+  |---|---|
+  | `dodo_velocity` inference | ~70 us per step, with 1 thread or the default |
+  | its CPU at 50 Hz, ONNX Runtime's default threads, or 4 threads on 4 cores | ~200 % (2 cores busy-waiting) |
+  | its CPU at 50 Hz, `intra_op_num_threads = 1` | < 1 % of a core |
+  | motor_service on FakeFleet (virtual CAN), 2200 ODrive frames/s | 2.5 % disabled, 5.5 % enabled; 200 Hz, 0 overruns |
+  | the live motor_service (disabled) | ~5 % lifetime average at first; 21.5 % with the motors' 24 V off |
+
+  So Python should be enough. Guess, not measured: ~30–40 % of one Pi core for
+  motor_service (twice the FakeFleet figure for real CAN, then 3–4x slower).
+  - The saved drive configs stream ~2230 frames/s; motor_service uses ~1230. Tighter
+    `can_filters` would drop the rest in the kernel (~0.3 points in the benchmark).
+  - **24 V off = error-frame flood:** `candump` counted ~10000/s (can_od) and ~7000/s
+    (can_dm) "no-acknowledgement-on-tx", a frame being retried with nobody to ACK it;
+    the likely cause of the 21.5 %. The same will happen on a Pi that stays on through
+    an e-stop. `ignore_rx_error_frames=True` would hide them from the ODrive reader
+    (untested).
+- **Before any policy run started remotely (not fixed):**
+  1. `run_policy.py --hold-until-enter` takes a CLOSED stdin for Enter: the policy
+     would start at once with stdin on /dev/null (systemd, `ssh -n`), or when a plain
+     `ssh pi 'cmd'` drops. `nohup` from a terminal crashes the check instead, before
+     the runner's `finally` (no clean disable). An idle terminal (as in tmux) holds
+     correctly. Tested on `entered()`'s expression alone, not the runner or real SSH.
+  2. Nothing handles SIGHUP: an SSH drop outside tmux kills the runner with no clean
+     disable, so the 0.5 s watchdog e-stops and the robot drops.
+  3. `rl_env.OnnxPolicy`: set 1 thread (table).
+- **If the Pi dies while enabled, no motor-side timeout is known to stop the motors.**
+  `enable_watchdog` is false in all four saved ODrive configs; the Damiaos' CAN timeout
+  (register 9) was never read. Expect them to hold the last command. The ODrive watchdog
+  (reset by Set_Input_Pos, and on entering closed loop; expiry -> IDLE) may trip during
+  `odrive_calibrate`, when nothing feeds it (a forum user saw that in index search): one
+  drive on the bench first. `damiao_motor` clears LOST_COMM and re-enables a disabled
+  motor on the next MIT frame: test that with register 9. A restarted motor_service
+  assumes the motors are off but never sends a disable: `dodo_ctl disable` first.
+- **Also found:**
+  - The ZMQ ports bind 0.0.0.0 without authentication, and ufw is off here: whoever can
+    reach them can send `enable`. On the Pi, let only SSH in.
+  - docs/zmq.md §3 is wrong about `motor_commands`: the COMMANDER binds, the service
+    connects (`dodo_ipc`). Policy on the PC, services on the Pi would need
+    `DODO_ZMQ_HOST=<pi>` on the PC and `DODO_ZMQ_HOST_MOTOR_COMMANDS=<pc>` on the Pi.
+  - `requirements.txt` would now install MuJoCo 4.1 (here: 3.17), which the robot
+    programs don't import: the Pi needs a pinned list without it.
+  - A `git clone` would miss the uncommitted work (17 modified files, 5 untracked
+    paths), incl. `--hold-until-enter` and the mjlab policy: commit and push, or rsync.
+    dodo_assets is on `imu-exact-fit`.
+- **Robot:** no command sent; `candump` only listened. The ODrives went silent early in
+  the session and both adapters went ERROR-PASSIVE: the motors' 24 V looks off (ask the
+  user). The running motor_service was left alone.
+- **Next:** bench the Pi on a USB-C supply. Run motor_service DISABLED on it with the
+  robot powered, then compare `dodo_ctl status` `loop` (overruns, worst_late_ms) with the
+  PC. Then FakeFleet on the Pi for the enabled cost, and only then the wiring. Mount it
+  as far forward as possible (the COM is too far back), weigh what's added, and re-find
+  the stand.
+
+### 2026-12-01 (d) — stops measured by hand: the foot limits the knee's fold; left knee still open
+- **Setup:** motor_service disabled, ODrives uncalibrated, `motor_states` at 200 Hz for
+  452 s, no gaps. Angles are in that session's arbitrary frame: only DIFFERENCES count.
+- **User:** feet first, then the knee, per side; the foot has to be tucked in for the
+  knee to fold fully; the left leg is much stiffer (let go, the right drops at once).
+- **The foot matters (right knee, one observation):** with the ankle at +0.16 the knee
+  rested at -2.785; tucking the foot took it to -2.887, **0.102 rad deeper**. From ankle
+  ~+1.3 on, more tucking changed nothing.
+- **Zero-free ranges [rad]:**
+
+  | joint | today | Nov 5 | (g)'s Nov 26 stop + Nov 5 far stop |
+  |---|---|---|---|
+  | knee R, foot tucked (3 folds, 3 extensions) | 4.772 (spread 0.013 / 0.0004) | 4.690 | 4.885 |
+  | knee R, foot not tucked (1 hold) | 4.670 | 4.690 | |
+  | ankle R, knee near straight | 2.931 | 2.927 | 2.995 |
+  | ankle L, knee near straight | 2.926 | 2.936 | 2.979 |
+
+  So Nov 5 fits a fold with the foot NOT tucked, and its ankles are confirmed. (g)'s
+  right knee was ~0.11 and its ankles ~0.05-0.06 too far out: by-eye zero error. (g)'s
+  "the ranges now agree, so Nov 5 stopped short" is refuted. If Nov 5's extension stop
+  (+1.735) holds, the right knee's tucked stop is ~-3.037. Not written to joint_calib.
+- **`sit` as "ankle = hi" isn't safe yet:** with the right knee folded, the ankle rested
+  0.132 rad short of its free toe-down stop (knee folded first, foot tucked after; it
+  stayed there for all 3 folds, so its repeatability is untested). Why it stopped there
+  (contact or push) is unknown. The left one stayed at its free stop. `sit` needs a fixed
+  order and the angles of the tucked pose itself, and "lo"/"hi" may not be those.
+- **Left knee, unresolved:** folds -2.576 / -2.443 / -2.381, extensions +2.171 / +2.098
+  (only 2). Either the reading shifted, or the later pushes stopped short on the stiff
+  leg: the deepest fold to the furthest extension is 4.747, close to the right's 4.772.
+  A flat reading doesn't prove contact there, because friction holds that leg.
+- **Stiffness:** never enabled by the service in the recording, drives IDLE without
+  errors before and after. IDLE doesn't power the motor, but shorted phases or a damaged
+  output stage would brake it passively. The reported torque can't tell: it stays frozen
+  while disabled (one value throughout). Compare with the power off, slow vs fast.
+- **Power off (user, same session): the left knee is STILL stiff.** So the drive isn't
+  actively powering it. A passive short (motor, phase wiring or the drive's output stage)
+  needs no power, so it isn't ruled out; whether the drag grows with speed wasn't
+  reported. Next, power still off: unplug the left knee's phase connector and compare.
+  Until that's settled: no `odrive_calibrate`, no enable, and the left-knee stop test is
+  postponed (none of the second test was done; the power-off at t = 715 s latched the
+  silent-feedback e-stop). The ranges above are zero-free, so they stay valid. The
+  right-leg tuck test needs only power and a restarted, disabled motor_service.
+- **By-eye poses can't check for a shift:** the right knee's stops repeat, yet its start
+  and end holds differ by 0.52 rad (the end pose wasn't `straight`).
+
+### 2026-12-01 (c) — Nov 5 stops restored, `sit` blocked until re-measured
+- **User approved both**, and measures the stops again with me (motor_service running,
+  disabled, ODrives uncalibrated; `motor_states` recorded passively).
+- `joint_calib.py` is the committed file again (the four sit-side stops of (g) are out).
+  `fleet_config.BLOCKED_REFERENCE_POSES["sit"]`: motor_service's `calibrate` refuses it
+  and `status` doesn't offer it. `dodo_startup.py --ref-pose` default is `straight`
+  again; dodo_ctl and README too. The sit setpoint test unblocks `sit` for itself; a new
+  test covers the refusal. 64 pass (calibration, watchdog, fleet_config, odrive_config).
+- **A motor_service started before this change still offers `sit` and has the wide
+  bands: restart it before calibrating or enabling.**
+- Model mass/COM: the user is refining them; until then this task assumes the CAD's
+  4.72 kg.
+
+### 2026-12-01 (b) — `sit` -> `home` e-stopped twice (2026-11-26); corrections to (e) and (g)
+- **Robot, 2026-11-26 15:17, gantry, gain scale 1.0:** odrive_calibrate (15:14:47), legs
+  folded, `calibrate pose=sit`, `dodo_startup.py --pose home --stance 0.1 --legs-back 0.2
+  --squat 0.175`. Both runs e-stopped on the LEFT KNEE's speed: 5.71 rad/s ~2 s into the
+  ramp, then 6.02 rad/s 0.4 s after enable, still unparking. Last torque report +4.71 Nm.
+- **Cause unknown. "The knee was held back until full torque, then let go" (told to the
+  user) doesn't fit run 2:** by 0.4 s the setpoint had moved 0.017 rad, so holding the
+  knee gives at most 0.86 Nm (4.71 needs 0.094 rad). Damping at 6.02 rad/s is 4.82 Nm, so
+  the torque looks like a reaction to the speed. If both readings are from the same
+  instant, + torque means the encoder was moving in -, INTO the fold stop. Not recorded
+  at the time, so not proven. A hand on the leg can't explain run 2 by itself.
+- **The left knee's 0.29 rad shift (log (e)) is not proven to be mechanical.** Lost or
+  extra encoder counts (repaired wiring, flexed at full fold) look the same. Counts lost
+  after odrive_calibrate also spoil the commutation: the motor can then push the wrong
+  way whatever the setpoint, and no clamp or lower gain makes that safe. A hypothesis,
+  but it must be excluded before another enable from the stops.
+- **The new sit-side stops (log (g)) are provisional.** They come from ONE by-eye
+  `straight` (not a careful one), the left knee's from one push on the joint that
+  shifted. "Nov 5 stopped short of the metal" is an inference. They also widened the
+  command bands and the over-travel e-stop by up to 0.38 rad (left knee), which matters
+  with `calibrate pose=straight`: if Nov 5 was right, the band reaches past the real
+  stop. Re-measure against an inclinometer once the left knee is fixed.
+- **Damiaos at `sit` (user's question): save their angles, don't re-zero.** Their zeros
+  survive a power cycle, and the sitting thigh has no stop to repeat against (soles
+  parallel to the body puts it at ~+1.5 rad; its stops are +2.4). Still to do: record
+  hip/thigh angles in the real sitting pose, and have the startup check the hips/thighs
+  against them before it moves. The Damiao zeros (Nov 5) and the sit-side stops (Nov 26)
+  rest on two different by-eye poses: check all 8 joints once in one measured pose.
+
+### 2026-12-01 — the robot weighs ~2.7 kg (CAD 4.72): the model's `body` inertial is wrong; what to measure
+**Superseded in part by 2026-12-04: the robot weighs 4.02 kg (the 2.7 kg was a bathroom
+scale), the COM was measured, and the knee readings fit that weight.**
+- **User:** ~2.7 kg (bathroom scale, with minus without the robot, so rough). Top of the
+  head box: 505 mm standing in `--stance 0.1 --legs-back 0.2 --squat 0.175`, 580+ mm
+  with straight legs.
+- **The CAD body mesh has separate shells that look like parts not on the robot.** What
+  they are is inferred from shape (`body` frame, x forward): 142×80×41 mm block at x −1
+  (battery?), 95×105×40 mm at x −1 (computer?), 25×90×25 mm at x +139 (depth camera?),
+  a 56×56×41 mm puck on the roof at x +123 (lidar?). The 11-05 photos show no puck. A
+  battery and Jetson are planned "later" (§1; log 11-25 (b)). **Ask the user what is
+  fitted.**
+- **Heights fit the model without the puck (41 mm) and without the separate 10 mm sole
+  pad** (`foot_sole_*`): 581 / 509 mm against 580–585 / 505 measured; with the pad
+  591 / 519. So the leg lengths are plausible. Heights don't check horizontal positions,
+  and whether the pad is really missing is unconfirmed.
+- **Removing those parts doesn't explain the COM.** Going from 4.72 to 2.7 kg takes
+  2.02 kg off `body` (legs as in CAD). To put the rest where the stand needs it, that
+  mass would have to be centred at x ≈ +131 mm. The two big blocks are at −1; taking
+  2.02 kg off there moves the remaining body COM FORWARD, to +104 mm. The model's
+  inertia also rules out a 2 kg lump at +131: it needs a spread (std dev) of ≥ 114 mm
+  along x, the inertial has 27 (x/y/z 27/30/14 mm; the mesh at uniform density
+  75/64/52). The inertial doesn't match its own mesh: **replace it, don't subtract
+  parts or shift its COM.**
+- **Stand sweep at other masses** (legs as in CAD, `body` mass and COM x varied, same
+  pose). The row where the ankles sum to the measured −0.36 Nm:
+
+  | robot mass | body COM x | whole COM vs ankle axis | knee sum (measured 2.85; 2.54 in log 11-26 (f)) |
+  |---|---|---|---|
+  | 2.7 kg | ≈ −103 mm | ≈ −13 mm | ≈ 1.7 Nm |
+  | 3.2 kg | ≈ −89 mm | ≈ −11 mm | ≈ 2.15 Nm |
+  | 4.0 kg | ≈ −78 mm | ≈ −9 mm | ≈ 2.8 Nm |
+
+  - So a whole-robot COM near the ankle (~80 mm behind the CAD's) still fits, but it
+    rests on small ankle torques: friction of ±0.3 Nm is ±11 mm at 2.7 kg.
+  - At 2.7 kg the body COM would be 7 mm from its rear wall (−110). That isn't
+    plausible, so something else is off too: leg masses, geometry, cables or the weight.
+  - At 2.7 kg the stand windows no longer pin the COM: both stands hold from −40 to at
+    least −120 mm body COM (the sweep's end may be cut short), `home` falls throughout.
+  - The knee readings would need ~3.7–4.0 kg, so they contradict the scale.
+  - A cable pull counts 1.75× more than at 4.72 kg: ~16 mm of COM per N (it was ~9).
+    Repeat the cable test.
+- **Corrections to log 11-26 (d)** (and the same inference in (f)): `torque_nm` =
+  kp × `err_rad` shows the gains are set, NOT that the Nm are right. Both go through the
+  same torque constant and gear ratio, so a wrong constant or drivetrain losses don't
+  show. Nor are its three indicators independent: the level body is the same joint sag
+  that the torques report. If 2.7 kg is right, the real knee torque may be well below
+  the reported one, and so may the 4.9 Nm cap. Check it with a known weight on a lever
+  before relying on log (e)'s ~1.6× stand-up margin.
+- **To measure next** (joint axes, not the ODrive motors, which sit in the thigh/shank):
+  1. The weight on a kitchen or luggage scale, and whether cables, adapter and e-stop
+     were included. Which parts above are fitted, and are there sole pads?
+  2. Pivot to pivot: hip pitch (centre of the round hip motor housing) → knee (the
+     outside pin) 200 mm; knee → ankle 200 mm. The ankle axis is midway between the two
+     bolts on the foot's INNER side; the screw at the shank tip is 20 mm below it, not
+     on it. Ankle → floor 49 mm (39 without pads), → heel 34, → toe 61 (sole flat). Hip
+     pitch → roof 144, rear wall 110, front wall 152.
+  3. Plumb lines in the stand: hip pitch +87 mm, knee −48 mm from the heel edge.
+  4. Whole-robot COM: stand it on a board on two supports, one on a scale (gantry as
+     backup), once with the cables hanging and once lifted. No torque readings needed.
+- Not changed: dodo_assets, code, any policy. Scratch analysis only (the sweep and mesh
+  scripts are not in the repo). **No floor test of a policy until the model's mass and
+  COM are fixed:** they were trained at 4.72 kg.
+
+### 2026-11-26 (g) — `sit` implemented; the sit-side stops re-measured
+- **User:** limits saved (`--save`; the drive rebooted; odrive_calibrate + calibrate;
+  standing still works). Update fleet_config, implement the sitting pose; the user then
+  tests sit → `home` on the gantry, later standing up from the floor. motor_service
+  was stopped; I could start one.
+- **Right knee:** `limits --drive 7 --like 3` dry run after the save: 0 to write, cap
+  4.94 Nm. `fleet_config.OD_JOINTS` vel_limit 18 → 100, comments; README; §2 step 6.
+- **`sit` = {knees: "lo", ankles: "hi"}** in `fleet_config.REFERENCE_POSES`. A word
+  resolves to that joint's measured stop (`real2sim.resolve_pose`; an unmeasured stop or
+  an unknown word raises). motor_service's `calibrate` resolves against its adapters'
+  own stops, so the calibrated reading at a stop IS the stop the band and the
+  over-travel check use. `dodo_startup.py --ref-pose` default `straight` → `sit`, with a
+  prompt that says what each pose means; dodo_ctl and README bring-up step 4 likewise.
+- **The sit-side stops in `joint_calib.py` were short (Nov 5)**: calibrated at the old
+  ones, the knees would have read 0.19 (R) / 0.38 (L) rad off the frame the robot
+  stands in: −1.35 commanded = −1.54 / −1.73 real, asymmetric. Replaced with this
+  morning's plateaus (log (e), session-1 `straight`, left knee rep 1 before its slip):
+  knee L −3.1605 (was −2.7813), R −3.1497 (−2.9549); ankle L +1.6442 (+1.6013),
+  R +1.6690 (+1.6015). Written with `calibrate_joints.write_calib` (merge, raw stops
+  recomputed from the stored zero), not by hand. The far stops (knee hi, ankle lo) stay:
+  with the new knee lo, the knees' full ranges agree (L 4.865, R 4.885 rad), with the
+  old ones they didn't (4.486 / 4.690). So Nov 5 most likely didn't reach the metal at
+  the fold; the right knee now also agrees with the URDF's −3.14. Bands now knee
+  [−3.06 / −3.05, …], ankle […, +1.544 / +1.569].
+- **Only away from the stops** — what guarantees it: `enable` presets each ODrive at
+  its measured position (no step), then unparks to stop ± STOP_MARGIN (1.5 s,
+  `start_move` from the measured position); every command is clamped to the band; the
+  ramp to `home` is monotone (home is far from the sit stops; tested). New
+  `test_from_sit_the_odrives_only_move_away_from_their_stops` (fake bus, every
+  Set_Input_Pos recorded): calibrate sit, enable, a command 1 rad INTO the stops, a ramp
+  to home. Each setpoint stays on the away side, the unpark is monotone, then nothing
+  re-enters the margin. Mutations checked: no clamp at all, and unclamped commands
+  only (fails: left knee sent 1.0 rad past its stop). Plus resolve_pose and sit-config
+  tests. Suite: 313 passed, 1 known failure (joint-order guard), 1 skip.
+- **Smoke test on the robot** (motor_service started by me, status only, stopped):
+  offers `sit` and `straight`, the new bands; nothing calibrated or enabled.
+- **Not covered:** calibrating at the wrong pose (e.g. `sit` while the legs hang)
+  shifts the frame by ~3 rad and the band no longer protects the far stops. The
+  prompt says what to do; the check after: legs hanging straight read ~0. And a
+  transmission slip after calibrating (left knee) is invisible to the software.
+- **Next (user):** gantry: knees/ankles pressed against the stops,
+  `dodo_startup.py --pose home --ramp 5` (calibrates `sit`), check the hang-straight
+  readings, the ramp to `home`, and the park back. Then the floor stand as before
+  (its flags were tuned in the `straight` frame; the sit frame should match it to a
+  few hundredths).
+
+### 2026-11-26 (f) — the right knee's limits: `odrive_config.py limits`, dry run
+- **User:** why do the knees' torque limits differ, and can't both have enough? It's
+  the drives' saved settings, not the hardware: all four are ODrive Micros with the same
+  motor constants. Agreed: prepare the change as a dry run, write in RAM first, save
+  after a good test.
+- **New `tools/odrive_config.py limits --drive D --like R [--write | --save]`:** copies
+  only `LIMIT_KEYS` (motor/inverter current, torque_soft, DC/regen current, I_bus,
+  bus-voltage trips, vel_limit(+tolerance)) from R (drive or backup .json) onto D.
+  Never the node id, calibration results, index/encoder setup, gains or CAN rates. Shows
+  the joint's torque caps before/after (current, torque_soft_max, velocity loop at
+  motor_service's kd) and every other differing setting (not written). `--write` = RAM
+  only, `--save` = keep (reboot). `test_odrive_config.py` (16 pass), README.
+- **Dry run on the robot** (motor_service stopped; reads only), right knee
+  396A347A3331 (node 7, fw 0.6.12) vs the left knee **396B34533331** (node 3, fw 0.6.11:
+  not the 336437783432 of 11-13, so the board was swapped again since):
+
+  | setting | right knee now | → left knee |
+  |---|---|---|
+  | motor current_soft_max / hard_max | 3 / 4.4 A | 10 / 18 A (inverter 7 / 7.9 A on both) |
+  | dc_max_positive_current | 2.5 A | 2000 |
+  | dc_max_negative_current | −inf | −2000 (both effectively unlimited) |
+  | dc_bus_overvoltage / undervoltage trip | 25 / 20 V | 30 / 6 V |
+  | vel_limit (tolerance) | 18 (1.111) | 100 (1.2) |
+  | **joint torque cap** (kd 0.8) | **2.12 Nm** (current; vel loop 3.53) | **4.94 Nm** (current) |
+
+  Also different, not written: the right knee's encoder index (use_index_gpio, gpio4
+  mode, a valid index_offset), `enable_overspeed_error` on, CAN iq/powers/error/bus-
+  voltage messages off and heartbeat 10 ms, calibration current 3 A / max voltage 2 V,
+  trap_traj limits (unused).
+- **Backups** `setup/odrive_config/lower_leg_{left,right}_*.json` (2026-11-26): the right
+  knee's original limits, to undo with `limits --drive 7 --like <its file> --save`.
+  The ankles' backups were re-read too but kept at 11-13: the only differences were
+  session values (gains motor_service sets, this power-up's calibration results).
+- **Floor stand, same session** (calibrated `straight`; `dodo_startup.py --pose home
+  --stance 0.1 --legs-back 0.2 --squat 0.175 --ramp 5`; unknown whether the `--write`
+  ran): stands, no faults. Knees hold **1.35 (L) / 1.19 (R) Nm** at 0.027 / 0.024 rad
+  sag (= kp 50 × sag: gains and torque units check out), ankles −0.1 / −0.23 Nm, hip
+  roll L +0.91 / R −0.06 Nm (weight more on one side?). **Under the right knee's old
+  2.12 Nm cap, so this stand can't show the change.** The test that can:
+  `pd_push_test.py --joint lower_leg_right` on the gantry (plateau ~2.1 Nm at 3 A, up
+  to ~4.9 Nm after), the left knee as the control.
+- **User: the `--write` had run** (RAM) before that stand. The robot leans slightly to
+  its LEFT (< 1°), which fits the hip roll torques. **Push test on the gantry: both
+  knees hold well over 4 Nm**, so the right knee's new limits work (was 2.12 Nm).
+  Not saved yet: a power-off brings back 3 A / 25 V / vel_limit 18.
+- **Next:** `limits --drive 7 --like 3 --save` (robot supported, motor_service
+  stopped; the drive reboots, so `odrive_calibrate` + `calibrate` after). Then update
+  `fleet_config` (OD_JOINTS vel_limit 18 → 100, the 3 A comments), README *Status* and
+  §2 step 6. Then `--save`, and
+  `fleet_config.OD_JOINTS` vel_limit 18 → 100 and the 3 A comments (fleet_config,
+  §2 step 6). Copying the 6 V undervoltage trip is a choice: it matches the other three
+  (a sagging supply then hits all four drives alike, not the right knee alone).
+
+### 2026-11-26 (e) — a SITTING reference pose: first demonstration on the gantry
+- **User:** switch the per-session ODrive reference pose from `straight` (set by eye)
+  to sitting: knees and ankles pressed against their stops by hand, which should give
+  the same zero every time. Later, a hardcoded stand-up from it (before velocity
+  policies); gantry first. Today's flow stays: gantry → `home` in the air → placed on
+  the floor by hand. **Requirement: from the stops, the ODrives may only be driven
+  AWAY from them.**
+- **Demonstration** (motor_service running, disabled, calibrated `straight` this
+  session; `motor_states` recorded passively at 20 Hz; 3 reps per leg; ankle folded
+  first, then the knee; between reps the legs were only moved back roughly, not to
+  `straight`). Plateaus [rad, today's `straight` frame] vs `joint_calib.py`'s stops:
+
+  | joint | reached at the stop | joint_calib stop | URDF limit |
+  |---|---|---|---|
+  | knee R | −3.146 … −3.160 (6 plateaus) | −2.955 | −3.14 |
+  | knee L | rep 1 −3.157/−3.164, reps 2–3 −3.369/−3.449, −3.434/−3.447 | −2.781 | −3.14 |
+  | ankle R | +1.659 … +1.675 | +1.602 | +1.57 |
+  | ankle L | +1.641 … +1.671 | +1.601 | +1.57 |
+
+  The right knee and both ankles repeat to ~0.02 rad, so sitting is repeatable there.
+  But today's `straight` and Nov 5's (the frame the stops were measured in) disagree
+  by 0.04–0.07 rad at the ankles and 0.2 rad at the right knee. **The LEFT knee doesn't
+  repeat:** rep 1 stopped 0.28 rad short of reps 2–3 (which agree to 0.002), and its
+  reading is 0.4–0.67 rad past its Nov 5 stop (more than any by-eye error).
+- **Second test, same session: the left knee's transmission SLIPPED.** Legs hung
+  straight again: right knee +0.024 (session start −0.020), **left knee −0.31**
+  (session start −0.014). The stops, light vs firm push, ×3: left −3.431/−3.430/−3.431,
+  right −3.147/−3.150 (ankles +1.641…+1.644 / +1.669). So from straight to the stop is
+  3.15 (R), 3.15 (L rep 1) and 3.12 (L now) rad: the left knee's motor-to-joint relation
+  moved ~0.29 rad (~1.2 motor turns) once, during rep 2 (t ≈ 219.7–221.1 s: the reading
+  ran 0.29 past rep 1's stop in two smooth pushes), and stayed there. Something between
+  the motor encoder and the shank slips under hand handling (belt tension or a pulley
+  set screw?): the left leg was opened for the 11-12/13 repairs. Check that mechanically.
+  **Sitting itself is very repeatable:** at a stop the knees repeat to 0.003 rad and show
+  no light/firm difference (no compliance). The robot can't see a slip (one encoder, on
+  the motor). One made after `calibrate` and reading > 0.1 rad too far OUT of the stop
+  puts the command band inside the real stop. Cheap check every session: back at `sit`
+  before disabling, the knees/ankles must read their stop values to ~0.01.
+- **The demo latched an e-stop** while disabled: `lower_leg_right position -3.056 rad
+  past its measured stops [-2.955,+1.735] (+0.1 rad)`. The overtravel check runs while
+  disabled too. `dodo_ctl estop_reset` before the next enable.
+- **Damiao positions in `motor_states` are stale while disabled** (`status`:
+  feedback_age 316 s): nothing polls the hips then, so the demo has no thigh angles.
+  `enable` re-reads them after its limp probe, so it doesn't hold stale targets.
+- **Design (not implemented yet):** `sit`'s knee/ankle angles must BE the stops that
+  the command band and the overtravel check use, so derive them from joint_calib's
+  `sim_lo`/`sim_hi` rather than copying numbers. Calibrating at `straight` and then
+  reaching −3.15 at a stop measured as −2.955 is exactly today's e-stop. Moving away
+  from the stops already holds by construction: `enable` presets each ODrive to its
+  measured position, then unparks to stop + 0.1 rad over 1.5 s (`start_move` from the
+  measured position). Every later command is clamped to the band, `dodo_startup`'s
+  ramp to `home` is monotone (knees up from lo, ankles down from hi), and the park
+  ends 0.1 rad short of the stops. To add: a fake-bus test of exactly that sequence.
+  This only holds if the stop itself repeats, hence the left-knee test first.
+- **Standing up from the floor (model, quasi-static,** feet flat, COM over the sole
+  centres, Mg/2 per foot): knee torque per leg, peaking in the crouch:
+
+  | COM shift | knee −2.75 | −2.36 | −1.97 | −0.99 (≈ `home`) |
+  |---|---|---|---|---|
+  | CAD (0) | 4.66 | 4.33 | 3.86 | 2.16 |
+  | −60 mm | 3.47 | 3.47 | 3.08 | 1.44 |
+  | −80 mm (log (d)) | 2.75 | 3.07 | 2.77 | 1.18 |
+
+  Ankles 0.31 Nm. From the fully folded sit (knee ≈ −3.1) no thigh angle puts the COM
+  over the feet, so a floor stand-up starts from a partial crouch or rocks forward.
+  The right knee's 2.1 Nm (3 A) can't do it; at the others' 4.9 Nm it's ~1.6× margin
+  at −80 mm (quasi-static only; `tau = qfrc_bias − Σ Jᵀ F` with the ground force under
+  the COM, a scratch script, not in the repo).
+
+### 2026-11-26 (d) — the COM offset is the robot's own: ~80 mm behind the CAD model (model estimate)
+- **User:** replugging the Nicla's USB fixed the IMU (log (c)). Lifting the cable bundle
+  during the PD stand tipped the robot only slightly forwards, so the tether is a small
+  part of it. The rest is the robot itself.
+- **Model, PD stand dropped from rest onto the floor** (scene.xml, fleet_config gains,
+  drive torque limits, 4 s). Whole-robot COM shifted along body −x through the `body`
+  link's ipos:
+
+  | pose (dodo_startup) | stands for a COM shift of |
+  |---|---|
+  | `home` | 0 … −30 mm (the robot tips over backwards: it's behind that) |
+  | `--stance 0.1 --legs-back 0.2 --squat 0.175` | −60 … −90 mm |
+  | `--stance 0.1 --legs-back 0.25 --squat 0.2` (current) | −70 … −100 mm |
+
+  The robot stood in both of the last two, so **~−80 mm (−70 … −90)**. That holds if
+  the joint zeros are right.
+- **Ruling out joint zeros:** in the current pose, the CAD COM would stand only with
+  both ankles 13–16° more toe-down than commanded, and the body would then stand
+  9–14° nose-UP. A real COM offset stands at +1…+4° nose-down (−100 … −70 mm). Check:
+  while dodo_startup holds that pose (no imu_service), run `imu_locate.py level`, plus
+  a phone level on a flat body face. The phone level also settles the IMU's ~3° pitch
+  question (§2).
+- **Measure it finer:** the static ankle torques in that pose (`dodo_ctl status`,
+  sum of both ankles, sim sign convention): model +1.40 / +0.66 / −0.10 / −0.82 Nm at
+  −70 / −80 / −90 / −100 mm, so ~0.75 Nm per 10 mm. Weigh the robot (the CAD says
+  4.72 kg).
+- **Where it can come from:** not added mass. Moving the COM 80 mm back would take
+  1 kg at 0.46 m behind it, or 0.5 kg at 0.84 m. So the existing mass sits
+  differently. Matched on the `body` link alone (3.31 of 4.72 kg), its COM would have
+  to be at x ≈ −74 mm instead of the CAD's +40 mm (its box spans −115 … +155 mm). A
+  uniform-density CAD inertial over a light, printed front would do that: ask who
+  made the model how the inertials were computed. Also check the feet: in the model
+  the sole runs from 34 mm behind the ankle axis to 61 mm in front of it.
+- **Consequence for the policy: retrain.** The policy tolerates ~30 mm (log (b)). Fix
+  the model in dodo_assets (PR; Shafeef trains from it). That replaces the 11-25
+  "don't edit the CAD body's inertial" proposal, which assumed the tether. Re-find the
+  default pose in the corrected model (`home` tips over backwards there too), check it
+  on the robot with dodo_startup, then fold it into the pending gait-switch retrain.
+  sim_service, sim2sim and test_mjlab_policy follow from dodo_assets by themselves.
+- **Measured (user, standing in `--stance 0.1 --legs-back 0.2 --squat 0.175`,
+  `dodo_ctl status`):** the body is level within 1° (phone on the top face). Joint
+  zeros are ruled out: they would put it 9–14° nose-up.
+  - Ankles: −0.09 / −0.27 Nm, sum −0.36.
+  - Knees: 1.51 / 1.34, sum 2.85.
+  - Hip pitch: −0.13 / −0.16.
+  - Hip roll: L +0.91, R −0.06.
+  - Every ODrive's `torque_nm` = kp × `err_rad`. ~~So the torque units are right~~:
+    wrong, see the 2026-12-01 log (it doesn't check the torque constant).
+
+  Model in that pose (measured angles):
+
+  | whole-robot COM shift | ankle sum | knee sum | body pitch |
+  |---|---|---|---|
+  | −70 mm | +0.41 Nm | 4.06 Nm | +2.1° |
+  | −80 mm | −0.38 Nm | 3.40 Nm | +0.7° |
+  | −85 mm | −0.73 Nm | 3.09 Nm | +0.1° |
+  | −90 mm | −1.15 Nm | 2.74 Nm | −0.6° |
+
+  So **≈ −80 mm** at the CAD's 4.72 kg, from the stand windows, the level body and the
+  ankle torques (~~independent~~: the last two aren't, and the robot weighs ~2.7 kg, see
+  the 2026-12-01 log). The knees read ~16 % under the model at −80. That's either
+  friction or a lighter robot: mass ×0.9 gives 3.04 Nm. **Weigh it.**
+  - The Damiao readings can't locate the mass. The model needs ±1.65 Nm at each hip
+    roll in this stance, but the right hip roll holds with 0.0003 rad of error: the
+    gearbox friction carries it. So hip pitch (−0.29 vs the model's −2.4) says
+    nothing.
+  - Geometry check with a ruler while it stands, from the heel edge horizontally,
+    heights above the floor. Model: ankle axis +34 mm @ 49 mm; knee axis −50 mm @
+    230 mm (behind the heel); hip pitch axis +87 mm @ 375 mm (just over the toe tip,
+    95 mm). If these match, the error is the mass distribution. If the robot is also
+    much lighter than 4.72 kg, suspect solid-density printed parts in the CAD.
+
+### 2026-11-26 (c) — first policy run on the robot stopped by the IMU: the Nicla is in a reboot loop
+- **User, on the robot:** `run_policy.py --backend zmq --policy …dodo_velocity… --command
+  0 0 0 --hold-until-enter` ramped to `home` (13:14). During the hold it died: `imu
+  stale (0.26s > 0.25s)`. Then motor_service's watchdog e-stopped, because a crash in
+  the hold skips run_policy's `finally`/`env.close()`, so no clean disable. imu_service
+  had logged `100 unparsable or empty IMU replies in the last 5 s`, with 99.7 %
+  overruns. Since then imu_service, imu_sniff and visualize_hardware all get `no IMU
+  response`.
+- **Diagnosis (raw serial, 20 s at 921600 with an `L` every 2.5 s):** nothing holds the
+  port, and the Nicla is **rebooting over and over**. `READY` (the boot banner) came at
+  2.4, 7.5 and 17.4 s. It answered `L` once or twice right after each boot (valid
+  data, plus one all-zero line just after boot), then nothing until the next reboot.
+  The USB device has not re-enumerated since the PC booted (udev
+  `USEC_INITIALIZED`), so the bridge kept its power: only the nRF52 target resets
+  (crash/hang plus reset, or the BHI260 in a bad state). USB autosuspend is off.
+  Nothing uses the CMSIS-DAP HID interface.
+- **Next:** unplug the Nicla's USB for ~10 s (a cold reset, including the BHI260), then
+  `imu_check.py`. If it still loops: another cable or port straight into the PC, and
+  check the connector on the robot. Then reflash v2 (`firmware/README.md`; arduino-cli
+  is not installed on this machine).
+- **COM (log (b)), the plan:** first the cable test (lift the bundle while the PD
+  stand holds), then route the cables to the gantry and re-find the stand. Any offset
+  left over (measured, not guessed) goes into the gait-switch retrain below as the
+  nominal COM, keeping its ±3 cm DR around it.
+
+### 2026-11-26 — gait switch (stand still vs step in place), more DR, mild observation noise
+- **User:** is the Dodo policy using the G1's gait-phase reward? The phase should be in
+  the observation. A clock held at 0 should mean no stepping in place; a running clock
+  should let it step in place or walk. Add domain randomization as event terms and
+  mild observation noise.
+- **Before:** yes, the G1's `foot_gait` (0.6 s, legs half a period apart, 56 % stance,
+  weight 1.0) and the `phase` observation were there. Both were tied to the command:
+  the clock read (0, 0) when |(vx, vy, wz)| < 0.1, and the gait rewards only applied
+  when |v_xy| + |w_z| > 0.1. A zero command therefore always meant standing (the clock
+  at 0, plus `stand_still` and the tight standing posture), and stepping in place was
+  impossible to ask for.
+- **Changed in `unitree_rl_mjlab`** (still uncommitted, like the rest of the Dodo task):
+  - `mdp.GaitVelocityCommand` (`src/tasks/velocity/mdp/gait_command.py`): the
+    velocity command plus a per-env `step_in_place` switch. The gait is on when the
+    switch is on or |v_xy| + |w_z| > 0.1.
+    - Gait on: the `phase` clock runs, and `foot_gait`, air time, clearance, slip and
+      soft landing apply, plus the walking posture tolerance.
+    - Gait off: the clock reads (0, 0), and `stand_still` and the standing posture apply.
+    - Sampled at every resample: 20 % zero commands (was 10 %), half of them with the
+      switch on. On the G1 (mjlab's plain command) every term keeps its original rule.
+    - Play: a "Step in place" checkbox next to the velocity sliders.
+  - DR events added: leg link mass/inertia ×0.90–1.11 (`dr.pseudo_inertia`), joint
+    friction 0–0.1 Nm, damping 0.005–0.05, armature ×0.5–2 (scene.xml's 0.005 is a
+    placeholder), IMU mounting tilt ±2° roll/pitch (`dr.site_quat` on the IMU site;
+    the actor's gravity now reads in that frame, `mdp.imu_projected_gravity`, so it
+    tilts together with the gyro; same term name, same contract), knee/ankle torque
+    limits ×0.95–1.05 on top of the curriculum stage (inside
+    `actuator_effort_stages`, so the two don't overwrite each other), initial joints
+    ±0.03 rad / ±0.2 rad/s, base velocity ±0.1 m/s. Kept: friction, COM, payload,
+    encoder bias, PD gains, pushes, latency.
+  - Observation noise (actor), now Dodo-scaled and mild: gyro ±0.1 rad/s, gravity
+    ±0.03, joints ±0.01 rad, joint velocity ±0.5 rad/s. The 2026-11-25 run used the
+    G1's 0.2 / 0.05 / 0.01 / 1.5. Command, clock and last action stay exact.
+  - Export metadata: `phase_gate` = `gait_switch` (no key = `command`, the 2026-11-25
+    rule). `scripts/eval_dodo.py`: schedule entries `t:vx,vy,wz,step`; a default
+    schedule with step in place from standing and from walking; a steps/s column.
+- **Changed here:** `rl_env` (`PolicyContract.phase_gate`/`can_step_in_place`,
+  `gait_on()`, `Env.set_step_in_place`, refused for a policy without the switch),
+  `run_policy.py` (`--step-in-place`; schedule `t:vx,vy,wz[,step]`; the log says
+  standing still / stepping in place), `tools/sim2sim.py` (the same schedule, the
+  gait default schedule for a switch policy, Home toggles stepping in `--teleop`, a
+  steps/s column), `sim_service` (counts foot touchdowns while enabled:
+  `status.sim.while_enabled.touchdowns`). Tests: +4 (gait gate, the switch in the
+  observation, the refusal, step rates in the sim2sim run).
+- **Checked:**
+  - Training sim, 32 envs: the clock is (0, 0) only with the gait off. `foot_gait` and
+    air time are 0, and `stand_still` is nonzero, only when standing. Every DR term
+    varies per env.
+  - A 6-iteration smoke run (256 envs) trains and exports with `phase_gate=gait_switch`.
+  - Through the deploy stack, on a scratch copy of the 2026-11-25 policy relabelled
+    `gait_switch` (a plumbing test, not for the robot):
+    | segment | steps/s | drift |
+    |---|---|---|
+    | stand | 0.0 | — |
+    | step in place | 3.2 | 0.02 m/s |
+    | walk | 3.6 | — |
+    | step in place, after walking | 3.2 | — |
+    | stand | 0.0 | — |
+
+    Nothing would trip. The old network was never trained to step in place but
+    already does: it ties the clock to stepping.
+- **Not done:** the training run. The GPU was busy with another job (a G1 tracking
+  fine-tune in `guided-research/mjlab`). Next:
+  `python scripts/train.py Dodo-Flat --env.scene.num-envs=2048` (~1 h 45 min alone on
+  the GPU), then `scripts/eval_dodo.py`, export, vendor it, `tools/sim2sim.py`. Watch
+  for the stand-still collapse of 2026-11-25: the extra DR (knee torque ×0.95, joint
+  friction) takes from the knees' small margin.
+
+### 2026-11-26 (b) — before the robot: which policy can stand, and what it tolerates (sim only)
+- **User:** run the standing policy on the robot, then `dodo_velocity` at yaw 0.1 (steps
+  in place in sim2sim). Can the existing sim2real env do it? Yes: `run_policy.py
+  --backend zmq` (README *Bring-up* step 8). Nothing was commanded on the robot. All
+  runs below used private ports (sim2sim's `isolate_ports`), because motor_service was
+  live.
+- **The S26 stand policy (`policies/dodo_stand/2026-06-30_18-44-06`) must not run on
+  the robot.** It was trained at kp 32 / kd 3 on every joint, 9 Nm knees, no DR. On
+  `sim_service --scene` with the robot's gains (fleet_config 150/1.5, 50/0.8) it falls
+  in 1.0 s, joints at 20–53 rad/s (e-stop 5.4). With `--kp 32 … --kd 3 …` it stands
+  20 s (from `home`). From `straight` on the floor, 32/3 collapses during the ramp. So
+  it's the gains: motor_service can't apply 32/3 (`gains scale=` scales kd by √s).
+  **The standing test is `dodo_velocity` at command 0.**
+- **`dodo_velocity` vs the robot's known deviations** (sim2sim, floor start in `home`,
+  schedule `0:0,0,0; 8:0,0,0.1`, 20 s). The COM is shifted along body −x through the
+  `body` link's ipos (×4.72/3.31 kg). The right knee is clamped through
+  `DRIVE_TORQUE_LIMIT_NM`. Both are scratch wrappers around sim_service and sim2sim,
+  not in the repo.
+
+  | case | stand (cmd 0) | yaw 0.1 |
+  |---|---|---|
+  | nominal | still | steps in place, 3.4 steps/s |
+  | COM −30 mm | still | in place, drifts −0.07 m/s |
+  | COM −40 mm | walks backwards −0.29 m/s, turns | −0.13 m/s; nothing trips |
+  | COM −50 mm | backwards −0.38 m/s | −0.63 m/s; foot_right 5.8 rad/s → **e-stop** |
+  | COM −70 mm | **falls in 1.4 s**, 6 joints over-speed | — |
+  | right knee 2.1 Nm (its 3 A) | **falls in 0.8 s** | — |
+  | right knee 3.0 Nm | still | steps in place |
+
+  With PD `home` held before the policy (`--ramp 1 --hold 0.5`), COM ≥ −50 mm and the
+  2.1 Nm knee already fall during the hold. Those runs started the policy at once
+  (`--ramp 0 --hold 0`).
+- **So, before a floor test:** (1) the right knee's current limit (§2 step 6), if still
+  3 A; (2) the COM: the robot's 50–90 mm (log 11-25 (b), most likely the tether) is past
+  what this policy handles (~30 mm, its ±3 cm DR). Route the cables to the gantry, then
+  check that PD `home` stands on the floor without `--legs-back`. Until then, run it
+  only on the gantry with the ropes carrying part of the weight: press Enter at first
+  foot contact, not after a full lowering (PD `home` tips over backwards). Also the
+  IMU's ~3° pitch question (§2): a gravity bias makes the policy lean, like a COM shift.
+
+### 2026-11-26 — `tools/sim2sim.py --teleop`: arrow keys in the viewer set the command
+- **User:** sim2sim doesn't show the MuJoCo viewer; wants the arrow keys to set the
+  velocity command.
+- The viewer was never broken: it is `sim_service`'s, opened only with `--render`
+  (the sim2sim default is headless).
+- `--teleop` opens it and takes (vx, vy, wz) from keys pressed in its window until the
+  window closes or Ctrl+C: Up/Down vx ±0.1, Left/Right wz ±0.2, Delete/PageDown
+  vy ±0.1, End stops; clamped to the contract's `command_ranges`. MuJoCo's viewer
+  reports presses (plus key repeat), never releases, so each press is a step, not
+  hold-to-move. The plumbing: `sim_service` passes `key_callback` to
+  `launch_passive` and serves the queue on a new sim-only ctl verb `keys`; sim2sim
+  polls it every 50 Hz tick. With `--render` the camera tracks `body` now.
+- sim_service now runs in its own session: Ctrl+C stops only sim2sim, which disables,
+  reports and ends the sim. The run ends only when sim_service has exited (window
+  closed); a slow `keys` reply counts as no keys.
+- Checked: scripted presses (3× Up, 3× Left, End) walked 0.26 m/s at 0.3 and turned
+  0.30 rad/s at 0.6; Ctrl+C and sim exit each end with a report and no leftover
+  process; `test_mjlab_policy.py::test_sim2sim_teleop_keys` added. Full suite:
+  295 pass, the known `test_behavior_wrong_order_falls`, and one
+  `test_motor_watchdog` timing flake (passes alone). Not tried with real key presses
+  in the window on my side (no X input tool here).
+- Untouched, worth knowing: with the viewer open, sim_service's 1 kHz loop overruns
+  ~1 % with up to ~20 ms late ticks (viewer.sync). That's fine for watching, but
+  report numbers from headless runs.
+
+### 2026-11-25 (c) — an mjlab walking policy (unitree_rl_mjlab `Dodo-Flat`), through this stack in sim
+- **User:** train a locomotion policy with Unitree's gait style in
+  [`unitree_rl_mjlab`](https://github.com/unitreerobotics/unitree_rl_mjlab) (mjlab) on
+  `dodo_assets`' model, 2048 envs; test the exported ONNX in this repo's sim2sim, with
+  the models consistent and the control structure of `dodo_startup.py --pose home --ramp 5`.
+  (Isaac Lab's `unitree_rl_lab` was the first ask; switched to mjlab. Isaac Lab isn't
+  installed here.)
+- **Training repo:** `/home/dodo/git/unitree_rl_mjlab`, clone of upstream, changes not
+  committed (the user's call where they go). Setup, task and numbers: its README
+  *1b. Dodo*. Model from `../dodo_assets` (no copy); gains fleet_config's, torque limits
+  the drives' (new `fleet_config.DRIVE_TORQUE_LIMIT_NM`), armature 0.005, physics 2 ms,
+  policy 50 Hz, default pose `home`, obs without base_lin_vel (deployable), gait clock
+  0.6 s + `foot_gait` (the G1's), 0-8 ms command latency, DR (friction, COM ±3/2/2 cm,
+  payload −0.2…+0.5 kg, encoder bias ±0.03 rad, PD gains ±20 %, pushes), penalties
+  keeping joint speed < 4.5 rad/s and hip PD torque < 18 Nm (motor_service trips at
+  5.4 rad/s / 21.6 Nm).
+- **What it took (dead ends, don't repeat):**
+  - The G1 recipe as is (action scale 0.25 rad, the G1's reward weights): the policy
+    settled into STANDING still within ~400 iterations (action std 1.0 -> 0.1).
+    0.25 rad of exploration noise asks the stiff joints for 1.4-2.6x their torque limit.
+  - Per-joint action scale (0.55 x effort/kp: hips 0.099, knees 0.054, ankles 0.061
+    rad), a tighter velocity kernel (std 0.25), gait reward weight 1.0, half the
+    posture weight, a feet-air-time reward: still standing at 4.9 Nm knees.
+  - **The knees are the limit.** Static single support in `home` needs ~4.3 Nm at the
+    stance knee (it sits ~9.4 cm behind the line through the centre of pressure; 4.72 kg)
+    against the drives' 4.9 Nm: lifting a foot overloads it and the robot sinks
+    (`base_too_low` terminations), so the policy learns not to step. The same config with
+    the URDF's 9 Nm knees/ankles lifted its feet 3x as much and walked by iteration 200
+    (0.13 m/s at a 0.3 command, in the training sim).
+  - So `Dodo-Flat` trains with a torque curriculum: knees/ankles 9 Nm until iteration
+    1000, annealed to the drives' 4.9/5.5 Nm by iteration 2200, the drives from there on.
+    The model, the exported contract, play and sim2sim all use the real limits.
+  - Training run: `unitree_rl_mjlab/logs/rsl_rl/dodo_velocity/2026-11-25_14-19-39`
+    (2048 envs, 4000 iterations, 1 h 46 min); vendored: its last checkpoint (`model_3999`)
+    in `policies/dodo_velocity/2026-11-25_14-19-39/` (`exported/policy.onnx` +
+    `params/`). At iteration 1000 it walked at 7.5 Nm but fell at the real limits;
+    after the anneal it walks at them.
+- **Result, through this stack** (`tools/sim2sim.py`, floor start: `straight` → 5 s
+  ramp → `home` → hold 2 s → policy; mean per segment after its first second):
+
+  | command (vx, vy, wz) | sim2sim | training sim (mjlab, 2 ms) | +10 ms latency, 2 % drops |
+  |---|---|---|---|
+  | stand | 0.00 | 0.00 | 0.00 |
+  | 0.3 m/s forward | 0.29 | 0.28 | 0.23 |
+  | 0.5 m/s forward | 0.45 | 0.44 | 0.34 |
+  | 0.6 rad/s turn | 0.16 | 0.17 | 0.24 |
+  | 0.2 m/s sideways | 0.14 | 0.15 | 0.12 |
+  | −0.2 m/s backward | −0.17 | −0.16 | −0.12 |
+  | stop | 0.00 | 0.00 | −0.01 |
+
+  - No falls; tilt ≤ 5.8°; the base rises from 0.412 to ~0.447 m while walking (the
+    policy straightens its legs: the knees are at their 4.9 Nm most of a stride).
+    Peaks under the policy: joint speed 3.4 rad/s, hip torque 7.5 Nm: nothing would
+    trip. `--gantry` (hang, ramp in the air, lower, release, walk) gives the same.
+  - **Consistency:** the same checkpoint in the training sim at 1 ms (sim_service's
+    step) tracks identically to 2 ms; the scene model's pushed PD stand differs by
+    0.23 mm / 0.06° between 2 and 1 ms, and not at all with 10/20 vs 100/50 solver
+    iterations. So sim2sim ≈ training sim: the transfer gap left is the robot's.
+  - **Weak turning:** about a third of the commanded yaw rate (no hip yaw: it turns by
+    stepping). In training and sim2sim alike.
+  - **Over-speed risk:** under the training randomization + latency (64 robots, 29 s
+    each), 2 robots once exceeded motor_service's 5.4 rad/s e-stop (0.002 % of steps,
+    a single step each; peaks 5.9 rad/s, knees/hips). The nominal model never got
+    above 3.4. On the robot that one step would e-stop it: watch `--hold-until-enter`
+    runs, and consider whether the 0.9 × 6 rad/s threshold is the right one (the URDF's
+    6 rad/s is a nominal number) or train with a stricter speed penalty.
+- **This repo:**
+  - `rl_env.PolicyContract`: the policy's contract, read from the mjlab `policy.onnx`
+    metadata (joint names/order, `home`, per-joint action scale, obs names/dims/scales,
+    clock period, gains, effort limits, armature, trained command ranges, dodo_assets
+    commit) or, for the S26 policies, the old constants (unchanged behaviour). `Env`
+    owns the gait clock (`gait_phase`, mjlab's formula) and clamps commands to the
+    trained ranges.
+  - `ZmqEnv`: joints mapped by name from the contract (mjlab order is right-leg-first);
+    the startup ramp now starts from the service's HELD targets (`status` `target_rad`)
+    like `dodo_startup`, and refuses a default pose outside the command band;
+    `hold_default_pose()` (dodo_startup's hold); peak |vel|/|torque| per joint.
+  - `run_policy.py`: contract from the ONNX by itself; `--schedule "t:vx,vy,wz; ..."`;
+    `--hold S` / `--hold-until-enter` after the ramp (robot procedure: ramp in the air,
+    lower, Enter); end report against motor_service's trip limits.
+  - `sim_service --scene`: actuators clamped to `DRIVE_TORQUE_LIMIT_NM` (knees 4.9,
+    ankles 5.5 instead of the URDF's 9) and no scene.xml ctrlrange clamp (only the
+    command band, like motor_service); peaks per joint in `status` `while_enabled`.
+    The PD stand tests are unaffected (its knee needs 2.9 Nm).
+  - `tools/sim2sim.py`: one command, private ports: sim_service --scene → enable →
+    5 s ramp to `home` → hold (`--gantry`: lower until the feet carry it, release) →
+    policy with a command schedule → report (tracking per segment, tilt, height,
+    peak speed/torque vs trip limits), exit 1 on fall/trip.
+  - `test_mjlab_policy.py`: contract vs fleet_config/dodo_assets, training model
+    (`params/model_summary.json`) vs sim_service's scene model field by field
+    (accepted: 2 vs 1 ms step, solver iterations 10/20 vs 100/50, foot priority),
+    runtime obs assembly/clock/clamping, runner, and the sim2sim run (stand, walk,
+    turn, no trip).
+  - `policies/dodo_velocity/2026-11-25_14-19-39/`: the vendored policy (README there).
+- **Suite:** before this work 278 passed, 1 known failure, 1 skip; now 295 passed, the
+  same known failure, 1 skip (`test_mjlab_policy.py` adds 17, incl. the real-time
+  sim2sim run, ~25 s).
+- **Before the robot (not done):** the right knee's 3 A limit (§2 step 6) — the policy
+  is trained for 4.9 Nm at both knees; the COM offset of the real robot (log (b)): the
+  policy has ±3 cm COM randomization, the tether pull was 5-9 cm; walking needs the
+  cables off the robot or routed to the gantry; first the stand (command 0) on the
+  gantry with `--hold-until-enter`.
 
 ### 2026-11-25 (b) — the robot stands on the floor: `--stance 0.1 --legs-back 0.2 --squat 0.175`
 - **User:** stable on the floor with

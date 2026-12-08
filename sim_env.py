@@ -22,7 +22,7 @@ import mujoco
 import numpy as np
 
 import assets
-from rl_env import (Env, ObsCfg, OBS_FLAT, POLICY_JOINT_ORDER,
+from rl_env import (Env, ObsCfg, OBS_FLAT, POLICY_JOINT_ORDER, PolicyContract,
                     DEFAULT_JOINT_POS, projected_gravity_from_quat)
 
 # PD gains + effort limits. MUST match the trained policy's actuator cfg so the same
@@ -112,6 +112,11 @@ class SimEnv(Env):
     def __init__(self, urdf_path: str = str(URDF_PATH),
                  obs_cfg: ObsCfg = OBS_FLAT, command=(0.0, 0.0, 0.0),
                  render: bool = False):
+        if isinstance(obs_cfg, PolicyContract) and obs_cfg.joint_order != tuple(POLICY_JOINT_ORDER):
+            raise ValueError(
+                "SimEnv is the S26 Isaac Lab policies' model (URDF, software PD 32/3); an "
+                "mjlab policy runs on dodo_assets' scene: sim_service.py --scene, or "
+                "tools/sim2sim.py")
         super().__init__(obs_cfg, command=command, control_dt=SIM_DT * DECIMATION)
 
         self.model = _build_model(urdf_path)
@@ -194,13 +199,13 @@ class SimEnv(Env):
         base_lin_vel = np.array(d.sensordata[self._sens["imu_vel"]], dtype=np.float32)
         quat = np.array(d.sensordata[self._sens["imu_quat"]], dtype=np.float32)  # wxyz
         proj_g = projected_gravity_from_quat(quat)
-        joint_pos_rel = (d.qpos[self._qpos_adr] - self._default).astype(np.float32)
+        joint_pos = d.qpos[self._qpos_adr].astype(np.float32)
         joint_vel = d.qvel[self._dof_adr].astype(np.float32)
         return {
             "base_lin_vel": base_lin_vel,
             "base_ang_vel": base_ang_vel,
             "projected_gravity": proj_g,
-            "joint_pos_rel": joint_pos_rel,
+            "joint_pos": joint_pos,
             "joint_vel": joint_vel,
         }
 

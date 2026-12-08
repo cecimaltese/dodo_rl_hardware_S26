@@ -4,8 +4,8 @@ dodo_startup.py — rehearse the full power-on routine, WITHOUT a policy.
 The startup convention (no homing — a homing drive could overload the
 3D-printed structure/belts): the ODrives zero their encoders at power-up, so
 each session their angle comes from a reference pose the knees and ankles are
-put in by hand (fleet_config.REFERENCE_POSES; on the gantry: `straight`, legs
-hanging straight). This tool then:
+put in by hand (fleet_config.REFERENCE_POSES: `straight`, legs hanging straight;
+`sit`, folded against the hard stops, is blocked for now). This tool then:
 
     1. status      sanity: who is there, what do they read
     1b. odrive_calibrate   with --odrive-calibrate, once per power-up: the drives'
@@ -13,8 +13,8 @@ hanging straight). This tool then:
                    8-16 deg and back; legs hanging free). Without it they refuse
                    closed loop, and `enable` says so.
     2. calibrate   the ODrives' zero from a reference pose the knees/ankles are
-                   in (--ref-pose, default `straight`: legs hanging straight on
-                   the gantry); skipped if already calibrated
+                   in (--ref-pose, default `straight`: legs hanging straight);
+                   skipped if already calibrated
     3. enable      bumpless; the service slowly unparks joints into the
                    safety band
     4. ramp        smoothstep all joints to the stand pose (--pose: a dodo_assets
@@ -59,6 +59,17 @@ import assets  # noqa: E402
 import dodo_ipc as ipc  # noqa: E402
 import real2sim  # noqa: E402
 from rl_env import DEFAULT_JOINT_POS  # noqa: E402
+
+
+# What each reference pose means at the robot, for the `calibrate` prompt.
+REF_POSE_HOWTO = {
+    "sit": ("sit: BOTH knees folded fully and BOTH ankles folded fully toe-down, each "
+            "PRESSED against its hard stop and held still. Press firmly but don't slam "
+            "a joint into its stop: the left knee's transmission has slipped that way "
+            "(HANDOFF 2026-11-26 (e))."),
+    "straight": ("straight: legs hanging straight down, thigh and shank in line (the "
+                 "knee housing juts forward), soles level."),
+}
 
 
 def stand_pose(name: str) -> dict:
@@ -201,7 +212,7 @@ def main():
     ap.add_argument("--ref-pose", default="straight",
                     help="where the knees/ankles ARE if the service still needs "
                          "`calibrate` (fleet_config.REFERENCE_POSES; default: straight, "
-                         "legs hanging straight on the gantry)")
+                         "legs hanging straight; sit is blocked for now)")
     ap.add_argument("--pose", default="home",
                     help="stand pose: a scene.xml keyframe (home, straight) or 'default' "
                          "(the vendored stand policy's). Default: home")
@@ -278,6 +289,8 @@ def main():
     if not st.get("all_calibrated"):
         print(f"\ncalibrating the knees and ankles: assuming they are in the "
               f"'{args.ref_pose}' reference pose RIGHT NOW (fleet_config.REFERENCE_POSES).")
+        if args.ref_pose in REF_POSE_HOWTO:
+            print(f"  {REF_POSE_HOWTO[args.ref_pose]}")
         if not args.yes and input("  are they? [y/N] ").strip().lower() not in ("y", "yes"):
             raise SystemExit("aborted (nothing calibrated or enabled).")
         rep = ctl.request("calibrate", pose=args.ref_pose)

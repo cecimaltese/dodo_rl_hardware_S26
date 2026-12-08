@@ -1,0 +1,1231 @@
+{
+ "actuators": {
+  "foot_left": {
+   "bias": [
+    0.0,
+    -32.0,
+    -3.0
+   ],
+   "biastype": 1,
+   "dyntype": 0,
+   "forcerange": [
+    -9.0,
+    9.0
+   ],
+   "gaintype": 0,
+   "kp": 32.0
+  },
+  "foot_right": {
+   "bias": [
+    0.0,
+    -32.0,
+    -3.0
+   ],
+   "biastype": 1,
+   "dyntype": 0,
+   "forcerange": [
+    -9.0,
+    9.0
+   ],
+   "gaintype": 0,
+   "kp": 32.0
+  },
+  "hip_left": {
+   "bias": [
+    0.0,
+    -32.0,
+    -3.0
+   ],
+   "biastype": 1,
+   "dyntype": 0,
+   "forcerange": [
+    -27.0,
+    27.0
+   ],
+   "gaintype": 0,
+   "kp": 32.0
+  },
+  "hip_right": {
+   "bias": [
+    0.0,
+    -32.0,
+    -3.0
+   ],
+   "biastype": 1,
+   "dyntype": 0,
+   "forcerange": [
+    -27.0,
+    27.0
+   ],
+   "gaintype": 0,
+   "kp": 32.0
+  },
+  "lower_leg_left": {
+   "bias": [
+    0.0,
+    -32.0,
+    -3.0
+   ],
+   "biastype": 1,
+   "dyntype": 0,
+   "forcerange": [
+    -9.0,
+    9.0
+   ],
+   "gaintype": 0,
+   "kp": 32.0
+  },
+  "lower_leg_right": {
+   "bias": [
+    0.0,
+    -32.0,
+    -3.0
+   ],
+   "biastype": 1,
+   "dyntype": 0,
+   "forcerange": [
+    -9.0,
+    9.0
+   ],
+   "gaintype": 0,
+   "kp": 32.0
+  },
+  "upper_leg_left": {
+   "bias": [
+    0.0,
+    -32.0,
+    -3.0
+   ],
+   "biastype": 1,
+   "dyntype": 0,
+   "forcerange": [
+    -27.0,
+    27.0
+   ],
+   "gaintype": 0,
+   "kp": 32.0
+  },
+  "upper_leg_right": {
+   "bias": [
+    0.0,
+    -32.0,
+    -3.0
+   ],
+   "biastype": 1,
+   "dyntype": 0,
+   "forcerange": [
+    -27.0,
+    27.0
+   ],
+   "gaintype": 0,
+   "kp": 32.0
+  }
+ },
+ "bodies": {
+  "body": {
+   "inertia": [
+    0.035744513,
+    0.024254487,
+    0.0232709
+   ],
+   "ipos": [
+    -0.0601,
+    0.0,
+    0.0436304
+   ],
+   "iquat": [
+    0.352204914,
+    0.352204914,
+    -0.613149002,
+    0.613149002
+   ],
+   "mass": 2.66017,
+   "parent": "world",
+   "pos": [
+    0.0,
+    0.0,
+    0.4368
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "foot_left": {
+   "inertia": [
+    2.2444e-05,
+    1.9213e-05,
+    7.384e-06
+   ],
+   "ipos": [
+    0.009457888,
+    0.003231782,
+    -0.017361251
+   ],
+   "iquat": [
+    0.340458119,
+    0.601565535,
+    0.442040367,
+    0.571670789
+   ],
+   "mass": 0.035804,
+   "parent": "lower_leg_left",
+   "pos": [
+    -0.02,
+    0.0,
+    -0.199
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "foot_right": {
+   "inertia": [
+    2.2444e-05,
+    1.9213e-05,
+    7.384e-06
+   ],
+   "ipos": [
+    0.0094579,
+    -0.0031616,
+    -0.017361
+   ],
+   "iquat": [
+    0.571662429,
+    0.442054161,
+    0.601556971,
+    0.340469378
+   ],
+   "mass": 0.035804,
+   "parent": "lower_leg_right",
+   "pos": [
+    -0.02,
+    0.0,
+    -0.199
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "foot_sole_left": {
+   "inertia": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "ipos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "iquat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "mass": 0.0,
+   "parent": "foot_left",
+   "pos": [
+    0.013670175,
+    0.004599821,
+    -0.03880073
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "foot_sole_right": {
+   "inertia": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "ipos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "iquat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "mass": 0.0,
+   "parent": "foot_right",
+   "pos": [
+    0.01367,
+    -0.0045502,
+    -0.038801
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "hip_left": {
+   "inertia": [
+    0.00018461,
+    0.000179184,
+    0.000174303
+   ],
+   "ipos": [
+    -0.009359592,
+    0.012058054,
+    -4.6168e-05
+   ],
+   "iquat": [
+    0.371045538,
+    0.36348072,
+    0.595997458,
+    0.612367541
+   ],
+   "mass": 0.428645410212592,
+   "parent": "body",
+   "pos": [
+    -0.00075,
+    0.093876,
+    0.0
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "hip_right": {
+   "inertia": [
+    0.00018461,
+    0.000179184,
+    0.000174303
+   ],
+   "ipos": [
+    -0.009359592,
+    -0.012058054,
+    -4.6168e-05
+   ],
+   "iquat": [
+    0.612367541,
+    0.595997458,
+    0.36348072,
+    0.371045538
+   ],
+   "mass": 0.428645410212592,
+   "parent": "body",
+   "pos": [
+    -0.00075001,
+    -0.093876,
+    0.0
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "imu_link": {
+   "inertia": [
+    2.31e-07,
+    2.31e-07,
+    4.41e-07
+   ],
+   "ipos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "iquat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "mass": 0.005,
+   "parent": "body",
+   "pos": [
+    0.0142,
+    0.0,
+    0.095
+   ],
+   "quat": [
+    0.038081432,
+    -0.696377232,
+    -0.716631177,
+    0.00695065
+   ]
+  },
+  "lower_leg_left": {
+   "inertia": [
+    0.000142583,
+    0.000132756,
+    1.2439e-05
+   ],
+   "ipos": [
+    -0.015933263,
+    0.009343678,
+    -0.07411822
+   ],
+   "iquat": [
+    0.704710656,
+    0.009902811,
+    0.015337636,
+    0.709259884
+   ],
+   "mass": 0.0729947991135356,
+   "parent": "upper_leg_left",
+   "pos": [
+    0.02,
+    0.0,
+    -0.199
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "lower_leg_right": {
+   "inertia": [
+    0.000142582,
+    0.000132795,
+    1.2398e-05
+   ],
+   "ipos": [
+    -0.015876101,
+    -0.009291875,
+    -0.074124892
+   ],
+   "iquat": [
+    0.709090762,
+    0.0155527,
+    0.010120546,
+    0.704873024
+   ],
+   "mass": 0.0729947991135356,
+   "parent": "upper_leg_right",
+   "pos": [
+    0.02,
+    0.0,
+    -0.199
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "upper_leg_left": {
+   "inertia": [
+    0.000235346,
+    0.000218664,
+    2.028e-05
+   ],
+   "ipos": [
+    0.00047036,
+    -0.000104871,
+    -0.037995846
+   ],
+   "iquat": [
+    0.707991288,
+    -0.029001147,
+    -0.030194549,
+    0.70497912
+   ],
+   "mass": 0.13997,
+   "parent": "hip_left",
+   "pos": [
+    0.0,
+    0.0515,
+    0.0
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "upper_leg_right": {
+   "inertia": [
+    0.000235781,
+    0.000219056,
+    2.0317e-05
+   ],
+   "ipos": [
+    0.00051642,
+    8.2938e-05,
+    -0.038008
+   ],
+   "iquat": [
+    0.704879525,
+    -0.029399903,
+    -0.028194148,
+    0.708156474
+   ],
+   "mass": 0.13997,
+   "parent": "hip_right",
+   "pos": [
+    0.0,
+    -0.0515,
+    0.0
+   ],
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  }
+ },
+ "geoms": {
+  "body_collision": {
+   "body": "body",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    0.02,
+    0.0,
+    0.095
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.135,
+    0.105,
+    0.05
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "foot_left_collision": {
+   "body": "foot_left",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    0.014,
+    0.005,
+    -0.011025
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.0475,
+    0.017,
+    0.027775
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "foot_right_collision": {
+   "body": "foot_right",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    0.014,
+    -0.005,
+    -0.011025
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.0475,
+    0.017,
+    0.027775
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "foot_sole_left_collision": {
+   "body": "foot_sole_left",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    0.0,
+    0.0,
+    0.0032
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.0475,
+    0.011,
+    0.0025
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "foot_sole_right_collision": {
+   "body": "foot_sole_right",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    0.0,
+    0.0,
+    0.0032
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.0475,
+    0.011,
+    0.0025
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "hip_left_collision": {
+   "body": "hip_left",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    -0.035,
+    0.012,
+    0.0
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.075,
+    0.04,
+    0.0325
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "hip_right_collision": {
+   "body": "hip_right",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    -0.035,
+    -0.012,
+    0.0
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.075,
+    0.04,
+    0.0325
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "lower_leg_left_collision": {
+   "body": "lower_leg_left",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    -0.018,
+    0.0185,
+    -0.1
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.023,
+    0.0185,
+    0.115
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "lower_leg_right_collision": {
+   "body": "lower_leg_right",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    -0.018,
+    -0.0185,
+    -0.1
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.023,
+    0.0185,
+    0.115
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "terrain": {
+   "body": "terrain",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    1.0,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "priority": 0,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.0,
+    0.0,
+    0.01
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 0
+  },
+  "upper_leg_left_collision": {
+   "body": "upper_leg_left",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    0.005,
+    0.0165,
+    -0.1
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.0325,
+    0.0175,
+    0.1175
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  },
+  "upper_leg_right_collision": {
+   "body": "upper_leg_right",
+   "conaffinity": 1,
+   "condim": 3,
+   "contype": 1,
+   "friction": [
+    0.8,
+    0.005,
+    0.0001
+   ],
+   "gap": 0.0,
+   "margin": 0.0,
+   "pos": [
+    0.005,
+    -0.0165,
+    -0.1
+   ],
+   "priority": 1,
+   "quat": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    0.0325,
+    0.0175,
+    0.1175
+   ],
+   "solimp": [
+    0.9,
+    0.95,
+    0.001,
+    0.5,
+    2.0
+   ],
+   "solref": [
+    0.02,
+    1.0
+   ],
+   "type": 6
+  }
+ },
+ "joints": {
+  "foot_left": {
+   "actfrclimited": true,
+   "actfrcrange": [
+    -9.0,
+    9.0
+   ],
+   "armature": 0.01,
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "damping": 0.0,
+   "frictionloss": 0.0,
+   "limited": true,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "range": [
+    -1.05,
+    1.57
+   ],
+   "stiffness": 0.0
+  },
+  "foot_right": {
+   "actfrclimited": true,
+   "actfrcrange": [
+    -9.0,
+    9.0
+   ],
+   "armature": 0.01,
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "damping": 0.0,
+   "frictionloss": 0.0,
+   "limited": true,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "range": [
+    -1.05,
+    1.57
+   ],
+   "stiffness": 0.0
+  },
+  "hip_left": {
+   "actfrclimited": true,
+   "actfrcrange": [
+    -27.0,
+    27.0
+   ],
+   "armature": 0.01,
+   "axis": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "damping": 0.0,
+   "frictionloss": 0.0,
+   "limited": true,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "range": [
+    -0.35,
+    0.35
+   ],
+   "stiffness": 0.0
+  },
+  "hip_right": {
+   "actfrclimited": true,
+   "actfrcrange": [
+    -27.0,
+    27.0
+   ],
+   "armature": 0.01,
+   "axis": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "damping": 0.0,
+   "frictionloss": 0.0,
+   "limited": true,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "range": [
+    -0.35,
+    0.35
+   ],
+   "stiffness": 0.0
+  },
+  "lower_leg_left": {
+   "actfrclimited": true,
+   "actfrcrange": [
+    -9.0,
+    9.0
+   ],
+   "armature": 0.01,
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "damping": 0.0,
+   "frictionloss": 0.0,
+   "limited": true,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "range": [
+    -3.1416,
+    1.3963
+   ],
+   "stiffness": 0.0
+  },
+  "lower_leg_right": {
+   "actfrclimited": true,
+   "actfrcrange": [
+    -9.0,
+    9.0
+   ],
+   "armature": 0.01,
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "damping": 0.0,
+   "frictionloss": 0.0,
+   "limited": true,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "range": [
+    -3.1416,
+    1.3963
+   ],
+   "stiffness": 0.0
+  },
+  "upper_leg_left": {
+   "actfrclimited": true,
+   "actfrcrange": [
+    -27.0,
+    27.0
+   ],
+   "armature": 0.01,
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "damping": 0.0,
+   "frictionloss": 0.0,
+   "limited": true,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "range": [
+    -1.57,
+    1.57
+   ],
+   "stiffness": 0.0
+  },
+  "upper_leg_right": {
+   "actfrclimited": true,
+   "actfrcrange": [
+    -27.0,
+    27.0
+   ],
+   "armature": 0.01,
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "damping": 0.0,
+   "frictionloss": 0.0,
+   "limited": true,
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "range": [
+    -1.57,
+    1.57
+   ],
+   "stiffness": 0.0
+  }
+ },
+ "option": {
+  "cone": 0,
+  "disableflags": 0,
+  "enableflags": 0,
+  "gravity": [
+   0.0,
+   0.0,
+   -9.81
+  ],
+  "impratio": 1.0,
+  "integrator": 3,
+  "iterations": 10,
+  "ls_iterations": 20,
+  "noslip_iterations": 0,
+  "solver": 2,
+  "timestep": 0.005
+ }
+}

@@ -14,6 +14,16 @@ them by serial number and reads/writes any setting. This wraps that for the flee
                                              # dry run; --write sets it and saves (reboots)
     python3 tools/odrive_config.py clone --from 4 --to <serial> --node-id 8
                                              # dry run: what would change on the target
+    python3 tools/odrive_config.py limits --drive 7 --like 3
+                                             # dry run: the right knee's torque/current/
+                                             # voltage/velocity limits vs the left knee's;
+                                             # --write: in RAM only, --save: kept
+
+`limits` copies only LIMIT_KEYS (current, torque, DC/regen current, bus-voltage trips,
+vel_limit) from a reference drive, nothing else: for a drive that works but is held back
+(2026-11-26: the right knee at 3 A / 25 V / vel_limit 18, the others at 7 A / 30 V / 100).
+The dry run also prints the joint's torque caps before and after, and every other setting
+that differs from the reference, for information.
 
 `set-node` changes only the node id. `clone` is for a replaced board whose settings are
 wrong: it copies every setting of a working drive of the same kind, or of a backup file
@@ -65,6 +75,21 @@ CALIBRATION_KEYS = (
 )
 SPOT_CHECK = (NODE_KEY, "axis0.config.motor.current_soft_max",
               "axis0.commutation_mapper.config.use_index_gpio", "can.config.protocol")
+# What `limits` copies: the settings that cap a drive's torque, its DC/regen current, its
+# bus-voltage trips and its velocity limit. Nothing else: not the node id, the calibration
+# results, the encoder/index setup, the gains or the CAN rates (HANDOFF 2026-11-26 (f):
+# the right knee's 3 A / 25 V / vel_limit 18 vs the other three drives).
+LIMIT_KEYS = (
+    "axis0.config.motor.current_soft_max", "axis0.config.motor.current_hard_max",
+    "config.inverter0.current_soft_max", "config.inverter0.current_hard_max",
+    "axis0.config.torque_soft_min", "axis0.config.torque_soft_max",
+    "config.dc_max_positive_current", "config.dc_max_negative_current",
+    "config.max_regen_current",
+    "axis0.config.I_bus_soft_min", "axis0.config.I_bus_soft_max",
+    "axis0.config.I_bus_hard_min", "axis0.config.I_bus_hard_max",
+    "config.dc_bus_overvoltage_trip_level", "config.dc_bus_undervoltage_trip_level",
+    "axis0.controller.config.vel_limit", "axis0.controller.config.vel_limit_tolerance",
+)
 CMD_HEARTBEAT, CMD_ENCODER, CMD_REBOOT = 0x01, 0x09, 0x16
 REBOOT_SAVE = 1                                 # Reboot action: save_configuration()
 AXIS_STATE_IDLE = 1
@@ -101,6 +126,44 @@ def plan_clone(source: dict, target: dict, node_id: int) -> dict:
         writes[NODE_KEY] = node_id      # last: it takes effect immediately
     missing = sorted(k for k in source if k not in target)
     return {"writes": writes, "kept": kept, "missing": missing}
+
+
+def plan_limits(reference: dict, target: dict, keys=LIMIT_KEYS) -> dict:
+    """What `limits` writes on the target. Returns
+    writes:  {key: reference value} for each limit key where the two drives differ;
+    missing: limit keys one of the two firmwares lacks (left out);
+    other:   {key: (target value, reference value)} every OTHER setting that differs.
+             For information only, never written (node id and calibration results
+             left out of it)."""
+    writes, missing = {}, []
+    for k in keys:
+        if k not in reference or k not in target:
+            missing.append(k)
+        elif not same(reference[k], target[k]):
+            writes[k] = reference[k]
+    skip = {*keys, NODE_KEY, *CALIBRATION_KEYS}
+    other = {k: (target[k], v) for k, v in reference.items()
+             if k in target and k not in skip and not same(v, target[k])}
+    return {"writes": writes, "missing": missing, "other": other}
+
+
+def joint_torque_limits(cfg: dict, ratio: float, kd: float) -> dict:
+    """The joint torque [Nm] a drive configured as `cfg` allows, per cap:
+    current   min(motor, inverter current_soft_max) x torque_constant x ratio
+    torque    torque_soft_max (motor Nm) x ratio
+    vel_loop  the velocity loop's output with its setpoint at vel_limit: vel_gain x
+              vel_limit x ratio, with motor_service's vel_gain for joint kd
+              (real2sim.odrive_gains: kd 2pi / ratio^2), i.e. kd 2pi vel_limit / ratio.
+    The smallest one binds."""
+    amps = min(cfg["axis0.config.motor.current_soft_max"],
+               cfg["config.inverter0.current_soft_max"])
+    return {"current": amps * cfg["axis0.config.motor.torque_constant"] * ratio,
+            "torque": abs(cfg.get("axis0.config.torque_soft_max", math.inf)) * ratio,
+            "vel_loop": kd * 2 * math.pi * cfg["axis0.controller.config.vel_limit"] / ratio}
+
+
+def fmt(v) -> str:
+    return f"{v:.4g}" if isinstance(v, float) else str(v)
 
 
 def node_owner(drives: dict, node_id: int, except_serial: str) -> str | None:
@@ -339,6 +402,76 @@ async def cmd_clone(args):
     await save_and_verify(args.channel, args.to, node_id)
 
 
+async def cmd_limits(args):
+    """Copy only LIMIT_KEYS from a reference drive onto one drive. Dry run by default;
+    --write sets them in RAM (a power-off undoes it), --save writes and keeps them."""
+    async with Fleet(args.channel) as fleet:
+        drives = fleet.nodes()
+        print("drives on the bus: " + ", ".join(
+            f"{sn}@{n}" for sn, n in sorted(drives.items(), key=lambda kv: kv[1])))
+        sn = args.drive if args.drive in drives else fleet.serial_at(int(args.drive))
+        node = drives[sn]
+        if node not in {c.node_id for c in fleet_config.OD_JOINTS}:
+            sys.exit(f"drive {sn} is at node {node}, not an ODrive joint in "
+                     f"fleet_config.OD_JOINTS: fix its id first (list, set-node)")
+        joint = joint_of(node)
+        target, tinfo = await backup_one(fleet, sn)
+        if args.like.endswith(".json"):
+            reference, ref_name = load_backup(args.like), args.like
+        else:
+            ref_sn = args.like if args.like in drives else fleet.serial_at(int(args.like))
+            if ref_sn == sn:
+                sys.exit("reference and target are the same drive")
+            reference, rinfo = await backup_one(fleet, ref_sn)
+            ref_name = (f"{ref_sn} (node {drives[ref_sn]} = {joint_of(drives[ref_sn])}, "
+                        f"fw {fw(rinfo)})")
+        print(f"target    {sn} (node {node} = {joint}, fw {fw(tinfo)}, "
+              f"state {tinfo['axis0.current_state']})\nreference {ref_name}")
+
+        plan = plan_limits(reference, target)
+        print(f"\nlimits ({len(plan['writes'])} to write):")
+        for k in LIMIT_KEYS:
+            if k in plan["missing"]:
+                print(f"  {k:50s} not on both firmwares, skipped")
+                continue
+            mark = "->" if k in plan["writes"] else "=="
+            print(f"  {k:50s} {fmt(target[k]):>10s} {mark} {fmt(reference[k])}")
+
+        ratio = fleet_config.GEAR_RATIO.get(joint)
+        if ratio:
+            kd = fleet_config.JOINT_KD[fleet_config.joint_group(joint)]
+            after = {**target, **plan["writes"]}
+            print(f"\n{joint}: joint torque caps [Nm] at x{ratio:g}, kd {kd:g} (current / "
+                  f"torque_soft_max / velocity loop; the smallest binds):")
+            for label, cfg in (("now", target), ("after", after)):
+                lim = joint_torque_limits(cfg, ratio, kd)
+                print(f"  {label:5s} " + "  ".join(f"{k} {v:.2f}" for k, v in lim.items())
+                      + f"   -> {min(lim.values()):.2f} Nm")
+
+        if plan["other"]:
+            print(f"\nother settings that differ ({len(plan['other'])}), NOT written "
+                  f"(target -> reference):")
+            for k, (t, r) in sorted(plan["other"].items()):
+                print(f"  {k:58s} {fmt(t):>10s}    {fmt(r)}")
+
+        if not (args.write or args.save):
+            print("\ndry run: nothing written. --write sets the limits in RAM only (a "
+                  "power-off undoes it); --save writes and keeps them (the drive reboots: "
+                  "odrive_calibrate and calibrate again after).")
+            return
+        if tinfo["axis0.current_state"] != AXIS_STATE_IDLE:
+            sys.exit(f"target not idle (state {tinfo['axis0.current_state']}): nothing written")
+        if plan["writes"]:
+            await write_plan(fleet, sn, {"writes": plan["writes"]}, node)
+            if not args.save:
+                print("in RAM only: a power-off restores the saved settings. --save keeps "
+                      "them.")
+        else:
+            print("\nthe limits already match: nothing to write")
+    if args.save:
+        await save_and_verify(args.channel, sn, node)
+
+
 async def write_plan(fleet: Fleet, serial: str, plan: dict, node_id: int) -> None:
     """Write the settings (verified by read-back), then the node id, which takes effect at
     once (the connection may drop). Nothing is saved yet: a power-off undoes it all."""
@@ -479,6 +612,14 @@ def main():
     n.add_argument("--serial", required=True, help="the drive (serial number from list)")
     n.add_argument("--node-id", type=int, required=True)
     n.add_argument("--write", action="store_true", help="set and save (default: dry run)")
+    lim = sub.add_parser("limits")
+    lim.add_argument("--drive", required=True, help="the drive to change: serial or node id")
+    lim.add_argument("--like", required=True,
+                     help="the reference: a drive (serial or node id) or a backup .json")
+    lim.add_argument("--write", action="store_true",
+                     help="set the limits in RAM only (a power-off undoes it)")
+    lim.add_argument("--save", action="store_true",
+                     help="set the limits and save them (the drive reboots)")
     args = ap.parse_args()
 
     ctl = ipc.CtlClient()
@@ -494,7 +635,8 @@ def main():
         cmd_watch(args)
     else:
         asyncio.run({"list": cmd_list, "backup": cmd_backup, "clone": cmd_clone,
-                     "set-node": cmd_set_node, "pins": cmd_pins}[args.cmd](args))
+                     "set-node": cmd_set_node, "pins": cmd_pins,
+                     "limits": cmd_limits}[args.cmd](args))
 
 
 if __name__ == "__main__":

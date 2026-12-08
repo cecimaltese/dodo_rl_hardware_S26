@@ -172,7 +172,7 @@ class TestViewModel:
         types = [m.geom_type[g] for g in range(m.ngeom)]
         meshes = [g for g, t in enumerate(types) if t == mujoco.mjtGeom.mjGEOM_MESH]
         others = [g for g, t in enumerate(types) if t != mujoco.mjtGeom.mjGEOM_MESH]
-        assert len(meshes) >= 11 and m.nmesh >= 11
+        assert len(meshes) >= 9 and m.nmesh >= 9            # no sole-pad meshes since 2026-12-04
         assert all(m.geom_group[g] <= 2 for g in meshes)               # visible
         assert all(m.geom_group[g] == viz.HIDDEN_GROUP for g in others)
         assert set(real2sim.JOINTS) <= set(viz.hinge_map(m))

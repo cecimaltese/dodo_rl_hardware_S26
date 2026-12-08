@@ -100,14 +100,15 @@ DM_JOINTS = [
 # Position limits: motor_service clamps in joint radians against the measured stops
 # (STOP_MARGIN_RAD, real2sim.command_band); pos_min/pos_max (turns) stay unset.
 #
-# vel_limit (motor turns/s) is the drives' own setting, informational here; read over CAN
-# 2026-11-13 (tools/odrive_config.py): 100, but 18 on the right knee. Their torque limit
-# is the current: min(motor current_soft_max, inverter 7 A) x 0.0276 Nm/A. The right
-# knee's motor limit is 3 A (HANDOFF section 2).
+# vel_limit (motor turns/s) is the drives' own setting, informational here: 100 on all
+# four. Their torque limit is the current: min(motor current_soft_max 10 A, inverter
+# 7 A) x 0.0276 Nm/A. Until 2026-11-26 the right knee had 3 A, vel_limit 18 and 25 V;
+# `tools/odrive_config.py limits` gave it the left knee's (saved; HANDOFF log
+# 2026-11-26 (f)). Backups: setup/odrive_config/.
 OD_JOINTS = [
     OdriveCanJointConfig(name="lower_leg_left",  node_id=3, vel_limit=100.0, rated_torque=9.0),
     OdriveCanJointConfig(name="foot_left",       node_id=4, vel_limit=100.0, rated_torque=9.0),
-    OdriveCanJointConfig(name="lower_leg_right", node_id=7, vel_limit=18.0, rated_torque=9.0),
+    OdriveCanJointConfig(name="lower_leg_right", node_id=7, vel_limit=100.0, rated_torque=9.0),
     OdriveCanJointConfig(name="foot_right",      node_id=8, vel_limit=100.0, rated_torque=9.0),
 ]
 
@@ -120,18 +121,34 @@ OD_JOINTS = [
 # the raw motor frame (no sign/zero) and went with the calibration wiring.
 
 # Reference poses for motor_service's ctl `calibrate`: where the ODrive joints (knees,
-# ankles) physically ARE when it runs, in sim radians. An ODrive zeroes its encoder at
-# power-up, so this is how its angle is re-established every session (no homing drive:
-# it could overload the 3D-printed parts and belts). The Damiaos keep their measured
-# zero (joint_calib.py) across power cycles and aren't touched.
+# ankles) physically ARE when it runs. An ODrive zeroes its encoder at power-up, so this
+# is how its angle is re-established every session (no homing drive: it could overload
+# the 3D-printed parts and belts). The Damiaos keep their measured zero (joint_calib.py)
+# across power cycles and aren't touched. Each angle is a number (sim radians) or a
+# STOP: "lo" / "hi" = that joint's measured hard stop (joint_calib.py sim_lo / sim_hi,
+# real2sim.resolve_pose), so a pose against the stops can never disagree with the stops
+# the safety layer clamps to and e-stops at.
+#   sit       BLOCKED (BLOCKED_REFERENCE_POSES). The intended reference: knees folded fully (their "lo" stop) and ankles
+#             folded fully toe-down ("hi"), pressed there by hand. Repeats to ~0.003 rad
+#             at the knees (HANDOFF log 2026-11-26 (e)). From there every command can
+#             only move a knee/ankle AWAY from its stop: commands are clamped
+#             STOP_MARGIN_RAD inside it, and `enable` unparks to that edge.
 #   straight  legs hanging straight down on the gantry: thigh and shank as in the
 #             calibration's zero pose (the URDF's q = 0: the knee housing jogs forward,
-#             the soles level). Set by eye, so good to a few degrees.
-# TODO: the bird SITTING pose (HANDOFF §3), with the knees/ankles against measured
-# stops, once it's measured on the robot.
+#             the soles level). Set by eye, so good to a few degrees (0.04-0.2 rad
+#             between sessions, 2026-11-26).
 REFERENCE_POSES = {
+    "sit": {"lower_leg_left": "lo", "lower_leg_right": "lo",
+            "foot_left": "hi", "foot_right": "hi"},
     "straight": {"lower_leg_left": 0.0, "lower_leg_right": 0.0,
                  "foot_left": 0.0, "foot_right": 0.0},
+}
+# Poses motor_service's `calibrate` REFUSES, and why. Remove an entry only once its
+# reason is settled on the robot.
+BLOCKED_REFERENCE_POSES = {
+    "sit": "the left knee's reading shifted at full fold and both starts from `sit` "
+           "e-stopped on it, cause unknown; the sit-side stops aren't re-measured yet "
+           "(HANDOFF log 2026-12-01 (b)). Use pose=straight.",
 }
 
 # Joint torque the ODrives report: Get_Torques' estimate is Iq x
@@ -146,6 +163,19 @@ ODRIVE_TORQUE_IS_MOTOR_SIDE = True
 RATED_TORQUE_NM = {
     "hip_left": 27.0, "hip_right": 27.0, "upper_leg_left": 27.0, "upper_leg_right": 27.0,
     "lower_leg_left": 9.0, "lower_leg_right": 9.0, "foot_left": 9.0, "foot_right": 9.0,
+}
+
+# What each drive can actually deliver at the joint (Nm), as opposed to the rating
+# above. The Damiao 4340P hips: their 27 Nm peak. The ODrive knees/ankles: limited by
+# current, min(motor current_soft_max 10 A, inverter 7 A) x torque_constant 0.0276
+# Nm/A x GEAR_RATIO = 4.9 Nm (knee, x25.6) / 5.5 Nm (ankle, x28.5), read over CAN
+# 2026-11-13 (HANDOFF section 2). The right knee had 3 A = 2.1 Nm until 2026-11-26
+# (now the same as the left; push test: both hold > 4 Nm). sim_service --scene clamps
+# its actuators to these, and the mjlab policies are trained with them
+# (unitree_rl_mjlab: src/assets/robots/dodo/dodo_constants.py EFFORT_LIMIT).
+DRIVE_TORQUE_LIMIT_NM = {
+    "hip_left": 27.0, "hip_right": 27.0, "upper_leg_left": 27.0, "upper_leg_right": 27.0,
+    "lower_leg_left": 4.9, "lower_leg_right": 4.9, "foot_left": 5.5, "foot_right": 5.5,
 }
 
 JOINT_VEL_LIMIT_RAD = 6.0    # URDF velocity limit (rad/s), same for all joints.

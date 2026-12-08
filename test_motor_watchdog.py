@@ -118,6 +118,7 @@ class FakeFleet:
         self.od_err = {c.node_id: 0 for c in OD_JOINTS}
         self.dm_cmd = {}        # motor_id -> (pos, kp, kd) of the last MIT frame
         self.od_input_pos = {}  # node -> turns of the last Set_Input_Pos
+        self.od_input_hist = {c.node_id: [] for c in OD_JOINTS}   # ... and all of them
         self.od_gains = {}      # node -> [pos_gain, vel_gain, vel_integrator_gain]
         self.dm_id = {c.name: c.motor_id for c in DM_JOINTS}
         self.od_id = {c.name: c.node_id for c in OD_JOINTS}
@@ -192,6 +193,7 @@ class FakeFleet:
                         self.od_err[node] = 0
                     elif cmd == CMD_SET_INPUT_POS:
                         self.od_input_pos[node] = struct.unpack("<fhh", d)[0]
+                        self.od_input_hist[node].append(self.od_input_pos[node])
                     elif cmd == CMD_SET_POS_GAIN:
                         self.od_gains.setdefault(node, [None] * 3)[0] = \
                             struct.unpack("<f", d[:4])[0]
@@ -485,6 +487,91 @@ def test_commands_reach_the_motors_in_their_own_units(service, fleet):
     j = status(ctl)["joints"]
     assert j["upper_leg_right"]["target_rad"] == pytest.approx(0.4)
     ctl.request("disable")
+
+
+def test_a_blocked_reference_pose_is_refused(service, monkeypatch):
+    """A blocked pose calibrates nothing and isn't offered, so `enable` stays refused."""
+    _, ctl = service
+    monkeypatch.setitem(ms.BLOCKED_REFERENCE_POSES, "sit", "not verified")
+    time.sleep(ms.STARTUP_GRACE_S)
+    rep = ctl.request("calibrate", pose="sit")
+    assert not rep["ok"] and "blocked" in rep["error"], rep
+    st = status(ctl)
+    assert not st["all_calibrated"] and st["reference_poses"] == ["straight"]
+    assert not ctl.request("enable")["ok"]
+
+
+def test_from_sit_the_odrive_setpoints_only_move_away(service, fleet, monkeypatch):
+    """SETPOINTS only: the fake motors don't move, so this can't show which way a real
+    motor turns (HANDOFF log 2026-12-01 (b)). `sit` is unblocked for this test.
+
+    `calibrate pose=sit` with the knees/ankles pressed against their stops (knees
+    "lo", ankles "hi"), then enable, a command INTO the stops, and a ramp to `home`.
+    Every setpoint any knee/ankle gets must lie on the far side of where it rests: never
+    past the stop, monotonically away during the unpark, then inside the command band.
+    (HANDOFF 2026-11-26 (g): the user's requirement for the sitting reference pose.)"""
+    monkeypatch.delitem(ms.BLOCKED_REFERENCE_POSES, "sit", raising=False)
+    svc, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    rep = ctl.request("calibrate", pose="sit")
+    assert rep["ok"], rep
+    stop = {"lower_leg_left": TEST_CAL["lower_leg_left"][2][0],     # "lo"
+            "lower_leg_right": TEST_CAL["lower_leg_right"][2][0],
+            "foot_left": TEST_CAL["foot_left"][2][1],               # "hi"
+            "foot_right": TEST_CAL["foot_right"][2][1]}
+    away = {"lower_leg_left": +1, "lower_leg_right": +1, "foot_left": -1, "foot_right": -1}
+    assert rep["assumed_rad"] == pytest.approx(stop)
+    time.sleep(0.2)
+    st = status(ctl)
+    assert st["all_calibrated"] and not st["estopped"]        # AT the stop: no over-travel
+    for j, q in stop.items():
+        assert st["joints"][j]["pos_rad"] == pytest.approx(q, abs=1e-3), j
+
+    for h in fleet.od_input_hist.values():
+        h.clear()
+    rep = ctl.request("enable")
+    assert rep["ok"], rep
+    m = fleet_config.STOP_MARGIN_RAD
+    for j, q in stop.items():                       # unparked to the band edge, away
+        assert rep["unparking"][j]["to_rad"] == pytest.approx(q + away[j] * m, abs=1e-4)
+    time.sleep(ms.UNPARK_DURATION_S + 0.3)
+
+    home = {"lower_leg_left": -1.0, "lower_leg_right": -1.0,     # scene.xml `home`
+            "foot_left": 0.55, "foot_right": 0.55}
+    pub = ipc.Publisher(ipc.TOPIC_MOTOR_COMMANDS)
+    try:
+        time.sleep(0.3)
+        into = [ipc.NO_COMMAND] * ipc.N_JOINTS          # straight INTO the stops
+        for j, q in stop.items():
+            into[ipc.JOINT_INDEX[j]] = q - away[j] * 1.0
+        for _ in range(5):
+            pub.send(ipc.MotorCommands(target_pos=into))
+            time.sleep(0.02)
+        for k in range(21):                             # band edge -> home
+            a = k / 20
+            cmd = [ipc.NO_COMMAND] * ipc.N_JOINTS
+            for j, q in stop.items():
+                q0 = q + away[j] * m
+                cmd[ipc.JOINT_INDEX[j]] = q0 + a * (home[j] - q0)
+            pub.send(ipc.MotorCommands(target_pos=cmd))
+            time.sleep(0.02)
+    finally:
+        pub.close()
+    time.sleep(0.1)
+    ctl.request("disable")
+
+    for j, q in stop.items():
+        a = svc.adapters[j]
+        sent = [a.to_rad(raw) for raw in fleet.od_input_hist[fleet.od_id[j]]]
+        assert len(sent) > 20, j
+        off = [away[j] * (x - q) for x in sent]         # distance from the stop, + = away
+        assert min(off) >= -1e-4, (j, min(off))         # never past the stop
+        assert off[0] == pytest.approx(0.0, abs=1e-4)   # enable holds where it rests
+        edge = next(i for i, x in enumerate(off) if x >= m - 1e-4)
+        assert all(b >= c - 1e-6 for c, b in zip(off[:edge], off[1:edge + 1])), j
+        assert min(off[edge:]) >= m - 1e-4, j           # then never back past the edge
+        assert away[j] * (home[j] - q) > m              # home is away from the stop
+        assert max(off) == pytest.approx(away[j] * (home[j] - q), abs=1e-3), j
 
 
 def test_commands_are_clamped_inside_the_measured_stops(service, fleet):

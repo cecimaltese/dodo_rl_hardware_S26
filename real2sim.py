@@ -136,6 +136,30 @@ def command_band(joint: str, path=CALIB_PATH,
     return (s[0] + m, s[1] - m)
 
 
+STOP_MARKERS = ("lo", "hi")
+
+
+def resolve_pose(pose: Dict[str, object],
+                 joint_stops: Dict[str, Optional[Tuple[float, float]]]) -> Dict[str, float]:
+    """A fleet_config.REFERENCE_POSES entry in sim radians: a number stays as it is,
+    "lo" / "hi" becomes that joint's measured stop from `joint_stops` ({joint: (lo, hi)},
+    e.g. stops()). Raises ValueError for a stop that isn't measured or an unknown word:
+    a pose against the stops is never guessed."""
+    out = {}
+    for j, q in pose.items():
+        if isinstance(q, str):
+            if q not in STOP_MARKERS:
+                raise ValueError(f"{j}: {q!r} is neither an angle nor one of {STOP_MARKERS}")
+            s = joint_stops.get(j)
+            if s is None:
+                raise ValueError(f"{j}: the pose puts it against its {q!r} stop, but that "
+                                 f"stop isn't measured (calibrate_joints.py --limits)")
+            out[j] = float(s[0] if q == "lo" else s[1])
+        else:
+            out[j] = float(q)
+    return out
+
+
 def odrive_gains(joint: str, kp: float, kd: float) -> Tuple[float, float, float]:
     """A joint-space PD (kp [Nm/rad], kd [Nm s/rad]) as an ODrive's cascaded gains:
     (pos_gain [(turns/s)/turn], vel_gain [Nm/(turns/s)], vel_integrator_gain = 0).

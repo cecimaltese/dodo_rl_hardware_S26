@@ -30,6 +30,11 @@ TWO MODELS
             the closer model of the hardware. The IMU is the MJCF's own: sensors in
             the CHIP frame, rotated into the body frame by imu_protocol's AXIS_REMAP,
             like the real chip, so the deployment remap is exercised too.
+            Like the hardware: each actuator is clamped to what its drive delivers
+            (fleet_config.DRIVE_TORQUE_LIMIT_NM: 27 Nm hips, 4.9 knees, 5.5 ankles),
+            and targets only by the command band below (not scene.xml's ctrlrange).
+            This is the model the mjlab policies are trained on (tools/sim2sim.py;
+            test_mjlab_policy.py compares the two).
 
 GANTRY (--scene --gantry): the robot hangs from four ropes on its top face, feet
 3 cm above the floor with straight legs, as on the real gantry. `dodo_ctl gantry
@@ -44,6 +49,11 @@ each joint's measured stops (real2sim.command_band, joint_calib.py), in sim radi
 Robustness rehearsal (optional): inject outbound latency and message drops —
 if the stand policy survives `--extra-latency-ms 20 --drop 0.05`, hardware
 timing noise is unlikely to be what kills it.
+
+VIEWER (--render): MuJoCo's passive viewer; the camera follows the robot (Esc frees
+it). Key presses in its window are queued for ctl `keys` (GLFW codes, key repeat
+included; the viewer never reports releases): tools/sim2sim.py --teleop drives the
+velocity command with the arrow keys that way.
 
     python3 sim_service.py                          # stand-policy model, auto-enabled
     python3 sim_service.py --scene --render         # Shafeef's scene, standing in `home`
@@ -75,7 +85,7 @@ import assets
 import dodo_ipc as ipc
 import imu_protocol as proto
 import real2sim
-from fleet_config import STOP_MARGIN_RAD
+from fleet_config import DRIVE_TORQUE_LIMIT_NM, STOP_MARGIN_RAD
 from rl_env import DEFAULT_JOINT_POS, projected_gravity_from_quat
 from sim_env import KD, KP, SIM_DT, SPAWN_HEIGHT, URDF_PATH, _build_model, _effort_for
 
@@ -98,13 +108,25 @@ _ACTUATION = int(mujoco.mjtDisableBit.mjDSBL_ACTUATION)
 def build_scene_model(scene_path=assets.SCENE_PATH,
                       kp: Optional[Sequence[float]] = None,
                       kd: Optional[Sequence[float]] = None,
-                      gantry: bool = False) -> mujoco.MjModel:
+                      gantry: bool = False,
+                      drive_limits: bool = True) -> mujoco.MjModel:
     """dodo_assets' scene.xml for sim_service: its PD actuators (kp/kd per joint group
     in GROUPS order replace scene.xml's), a 1 ms step, a ground-truth velocimeter
     `imu_vel` on the IMU site (SIM-ONLY, flagged as such on the wire), and with
-    `gantry` four ropes (limited spatial tendons) from fixed anchors to the body."""
+    `gantry` four ropes (limited spatial tendons) from fixed anchors to the body.
+
+    Like the hardware (and the mjlab training model): with `drive_limits` each
+    actuator's force is clamped to its drive's DRIVE_TORQUE_LIMIT_NM, and targets are
+    not clamped to scene.xml's ctrlrange (the URDF range): the service clamps them to
+    the measured command band, as motor_service does."""
     spec = mujoco.MjSpec.from_file(str(assets.require(scene_path)))
     spec.option.timestep = SCENE_DT
+    if drive_limits:
+        for act in spec.actuators:
+            lim = DRIVE_TORQUE_LIMIT_NM[act.name]
+            act.forcelimited = mujoco.mjtLimited.mjLIMITED_TRUE
+            act.forcerange = [-lim, lim]
+            act.ctrllimited = mujoco.mjtLimited.mjLIMITED_FALSE
     spec.add_sensor(name="imu_vel", type=mujoco.mjtSensor.mjSENS_VELOCIMETER,
                     objtype=mujoco.mjtObj.mjOBJ_SITE, objname="imu")
     if gantry:
@@ -202,6 +224,17 @@ class SimService:
         self.gain_scale = 1.0
         self._ropes = [t for t in range(m.ntendon)
                        if m.tendon(t).name.startswith("gantry_rope")]
+        # Foot touchdowns (scene model): bodies of each foot's subtree vs the floor.
+        self._floor = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "floor")
+        self._foot_bodies = {}
+        for side in ("left", "right"):
+            ids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"{b}_{side}")
+                   for b in ("foot", "foot_sole")]
+            if all(i >= 0 for i in ids):
+                self._foot_bodies[side] = np.array(ids)
+        if self._floor < 0 or len(self._foot_bodies) != 2:
+            self._foot_bodies = {}
+        self._in_contact = {side: True for side in self._foot_bodies}
 
         self._enabled = auto_enable
         self._targets = self._default.copy()
@@ -228,13 +261,19 @@ class SimService:
             "reset": self._ctl_reset,
             "gantry": self._ctl_gantry,
             "gains": self._ctl_gains,
+            "keys": self._ctl_keys,
         }
 
         self.viewer = None
+        self._keys: deque = deque(maxlen=256)   # viewer key presses, for ctl `keys`
         if render:
             try:
                 import mujoco.viewer as mj_viewer
-                self.viewer = mj_viewer.launch_passive(self.model, self.data)
+                self.viewer = mj_viewer.launch_passive(
+                    self.model, self.data, key_callback=self._keys.append)
+                with self.viewer.lock():        # follow the robot; Esc frees the camera
+                    self.viewer.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+                    self.viewer.cam.trackbodyid = self._body_id
             except RuntimeError as e:
                 log.warning("viewer unavailable (%s) — running headless. "
                             "On macOS use `mjpython sim_service.py --render`.", e)
@@ -381,6 +420,14 @@ class SimService:
                  " (released)" if st["released"] else "", st["taut"], len(self._ropes))
         return st
 
+    def _ctl_keys(self, _a: dict) -> dict:
+        """Keys pressed in the viewer window since the last call, oldest first (GLFW
+        key codes; the viewer thread queues them). `viewer` is false when headless."""
+        keys = []
+        while self._keys:
+            keys.append(self._keys.popleft())
+        return {"keys": keys, "viewer": self.viewer is not None}
+
     def _set_actuation(self):
         """Scene mode: a disabled robot is limp because its actuators are off (the
         position actuators would otherwise keep pulling to their last ctrl)."""
@@ -419,6 +466,26 @@ class SimService:
         t["max_tilt_deg"] = max(t.get("max_tilt_deg", 0.0), b["tilt_deg"])
         t["max_target_err_rad"] = float(np.abs(self.data.qpos[self._qpos_adr]
                                                - self._targets).max())
+        # Touchdowns per foot (air -> floor contact): steps taken while enabled.
+        if self._foot_bodies:
+            n = self.data.ncon
+            g1 = self.data.contact.geom1[:n]
+            g2 = self.data.contact.geom2[:n]
+            other = np.concatenate([g2[g1 == self._floor], g1[g2 == self._floor]])
+            bodies = self.model.geom_bodyid[other]
+            downs = t.setdefault("touchdowns", {side: 0 for side in self._foot_bodies})
+            for side, ids in self._foot_bodies.items():
+                on = bool(np.isin(bodies, ids).any())
+                if on and not self._in_contact[side]:
+                    downs[side] += 1
+                self._in_contact[side] = on
+        # Peaks per joint: what motor_service's over-speed e-stop / torque idle judge.
+        vel = np.abs(self.data.qvel[self._dof_adr])
+        tau = np.abs(self._tau)
+        for key, vals in (("max_abs_vel", vel), ("max_abs_torque", tau)):
+            peaks = t.setdefault(key, {j: 0.0 for j in ipc.JOINT_ORDER})
+            for j, v in zip(ipc.JOINT_ORDER, vals):
+                peaks[j] = max(peaks[j], float(v))
 
     # ── outbound path with optional latency/drop injection ────────
     def _publish(self, pub: ipc.Publisher, msg) -> None:
@@ -570,8 +637,9 @@ def main():
     ap.add_argument("--urdf", default=str(URDF_PATH), help="robot URDF (default model)")
     ap.add_argument("--scene", action="store_true",
                     help="dodo_assets' scene.xml with its PD actuators (PD stand)")
-    ap.add_argument("--start", default="home",
-                    help="--scene: keyframe to start in (home | straight)")
+    ap.add_argument("--start", default="stand",
+                    help="--scene: keyframe to start in (stand | home | straight; on the "
+                         "floor only `stand` stands with dodo_assets' measured COM)")
     ap.add_argument("--gantry", action="store_true",
                     help="--scene: hang from ropes, feet just off the floor "
                          "(ctl gantry lowers/releases)")
