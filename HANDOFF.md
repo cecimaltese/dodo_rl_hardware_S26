@@ -119,7 +119,9 @@ the robot yet.
    legs home at once (~1 min). **The left knee's motor bearing drags** (2026-12-09):
    homing lets its range come out 0.5 rad short (`HOMING_RANGE_TOL_BY_JOINT`). Before
    policy runs, `home` twice: its "previous frame" offset ≤ ~0.02 (log 2026-12-09 (b),
-   (c)).
+   (c)). **The left hip pitch's zero moved** when the leg was remounted (log 2026-12-09
+   (d)): re-zeroed 2026-12-09 (joint_calib.py: its zero and raw stops +1.004 rad, the
+   stops in joint angles unchanged); log (e)'s policy runs ran on it.
 7. **Shafeef's standing policy** (roadmap 4): adapt `rl_env.py` to its contract, add the
    run to `policies/`, rehearse on `sim_service`, then the gantry. Before it runs on the
    robot, settle the IMU's pitch (below).
@@ -264,6 +266,38 @@ behind the CAD's (log 2026-12-04).
 ---
 
 ## 4. Log (newest first)
+
+### 2026-12-09 (d) — the left hip pitch's zero moved when the leg was remounted (first read as a slip)
+- **User:** in the startup (odrive_calibrate → home → enable → run_policy's ramp to
+  `stand`) the left leg's hip pitch doesn't move; the left hip roll does. `damiao_probe`
+  finds all four motors.
+- **Read-only checks (service stopped):** all four Damiaos alike: MIT mapping (PMAX
+  12.5, VMAX 10, TMAX 28), protections, CAN timeout 0, firmware; each DISABLED (0), no
+  error latched, 24–27 °C.
+- **Recorded** (motor_states, passive) through enable and the ramp: `upper_leg_left`'s
+  reading goes +0.524 → +0.824 (`stand`) like the right one's (+0.660 → +0.819), with
+  ~1.2 Nm while moving. Holding `stand`, the right hip pitch reads +0.90 Nm, the left
+  +0.02 Nm (hip rolls +0.94 / −0.91). First read as the thigh not following its motor.
+  **Wrong:** the model needs only 0.13 Nm of gravity at the hip pitch in `stand`, so
+  those holding torques are mostly gearbox friction (a PD-held joint settles anywhere in
+  its friction band) and mass the model lacks: weak evidence.
+- **User:** the joint is intact (moved by hand, the motor follows), but the leg was
+  dismounted and remounted for the 12-08 (f) repair: the hip pitch's zero has likely
+  moved. joint_calib's zero for it is stale; the stops (sim_lo/sim_hi, joint angles) stay
+  valid if the thigh still hits the same, unmoved parts.
+- **Re-zero:** `python3 calibrate_joints.py --home --only upper_leg_left` (service
+  stopped): the thigh gently to its + stop (foot backward, swung fully back), hold; the
+  zero back-solved from sim_hi +2.431 (11-05's frame), "drift vs stored" = how far it
+  moved. If that stop could have changed with the remount: the main pass for that joint
+  (`--only upper_leg_left`, leg hanging straight, phone on the thigh). Check before and
+  after: both thighs hanging limp read the same (`--verify --only upper_leg_left
+  upper_leg_right`). A drift of exactly one bolt-hole step = remounted rotated.
+- **No policy runs until it's re-zeroed.**
+- **`damiao_probe.py` is not read only at exit:** `DaMiaoController.shutdown()` calls
+  `disable_all()`, so it disables every Damiao when it ends. Harmless with
+  motor_service stopped, as its docstring asks; with the service holding the robot it
+  would drop the hips until the next command re-enables them. A read I ran here caught
+  the service running, but e-stopped (motors already limp): no effect.
 
 ### 2026-12-09 (c) — the left knee's motor bearing drags: its own range tolerance, 0.5 rad
 - **User:** the bearing on top of the left knee's motor drags (more resistance; the

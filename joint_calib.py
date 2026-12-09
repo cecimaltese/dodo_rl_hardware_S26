@@ -30,7 +30,7 @@ JOINT_CALIB = {
         zero=+0.084878, raw_lo=-0.546082, raw_hi=+0.718891),
     "upper_leg_left": dict(motor="upper_leg_left", sign=+1, ratio=1,
         sim_lo=-0.894560, sim_hi=+2.431144,
-        zero=-0.056268, raw_lo=-0.950828, raw_hi=+2.374876),
+        zero=+0.948157, raw_lo=+0.053597, raw_hi=+3.379301),
     "upper_leg_right": dict(motor="upper_leg_right", sign=-1, ratio=1,
         sim_lo=-1.095979, sim_hi=+2.382315,
         zero=+1.177806, raw_lo=-1.204509, raw_hi=+2.273785),
