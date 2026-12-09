@@ -200,6 +200,14 @@ HOMING_AFTER = {"lower_leg_left": "foot_left", "lower_leg_right": "foot_right"}
 # its last joint (a right-leg abort keeps the parked left leg); for watching one
 # joint, e.g. the first run after a repair.
 HOMING_PARALLEL = True
+# How much shorter than joint_calib.py's range a joint's two homed stops may come out
+# before `home` takes one of them for a false stop and e-stops; joints not listed:
+# motor_service.HOMING_RANGE_TOL_RAD (0.15). The left knee: the bearing on top of its
+# motor drags (user, 2026-12-09; replacing it is not an option for now), so at the
+# 1.06 Nm cap its back-swing stalls 0.24-0.39 rad short of its stop (HANDOFF log
+# 2026-12-09 (c)). The price: a fold stalled short by that drag would pass too, and the
+# zero comes from the fold. Back to the default once the bearing is replaced.
+HOMING_RANGE_TOL_BY_JOINT = {"lower_leg_left": 0.5}
 # Each joint's OTHER stop too (ctl `home far=`): after its homing stop it is pushed
 # into the far one the same way (the foot back to tucked after). The range between them
 # is checked against joint_calib.py's (a false stop shows as a short one), and both

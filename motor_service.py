@@ -125,7 +125,8 @@ from fleet_config import (DM_JOINTS, OD_JOINTS, DM_CHANNEL, OD_CHANNEL, BUSTYPE,
                           ODRIVE_TORQUE_IS_MOTOR_SIDE, ODRIVE_TORQUE_CONSTANT,
                           STOP_MARGIN_RAD, HOMING_STOPS, HOMING_AFTER,
                           HOMING_CURRENT_A, HOMING_SPEED_RAD_S, HOMING_PARK_POSE,
-                          HOMING_SETS_ZERO, HOMING_FAR_STOPS, HOMING_PARALLEL)
+                          HOMING_SETS_ZERO, HOMING_FAR_STOPS, HOMING_PARALLEL,
+                          HOMING_RANGE_TOL_BY_JOINT)
 
 log = logging.getLogger("motor_service")
 
@@ -165,9 +166,9 @@ HOMING_SETTLE_S = 0.3          # holding the park pose before going limp
 HOMING_OVERSPEED_RAD_S = 2.0   # a homing joint faster than this: abort (a runaway)
 HOMING_WRONG_WAY_RAD = 0.10    # pushed toward its stop but this far AWAY: abort
 # Against joint_calib.py's range (hi - lo), homing's own since 2026-12-08 (o): the
-# ankles' and the right knee's repeat to 0.001 rad, the left knee's to 0.08 (its
-# swung-back stop varies; friction or something soft?). The range check's tolerance
-# covers that; tighten it to ~0.05 once the left knee's back-swing repeats.
+# ankles' and the right knee's repeat to 0.001 rad. The left knee's back-swing stalls
+# short (a dragging motor bearing, 2026-12-09): its own, wider tolerance is
+# fleet_config.HOMING_RANGE_TOL_BY_JOINT.
 HOMING_TRAVEL_MARGIN_RAD = 0.30   # no stop within the range + this: abort (no stop)
 HOMING_RANGE_TOL_RAD = 0.15       # both stops closer than the range - this: abort
                                   # (a false stop: friction, a cable, a foot in the way)
@@ -687,17 +688,23 @@ class _Homing:
             raw_far, _, _ = yield from self._to_stop(
                 a, -into, f"far {far_side}", span + HOMING_TRAVEL_MARGIN_RAD)
             rng = abs(raw_far - raw_stop) * scale
+            tol = HOMING_RANGE_TOL_BY_JOINT.get(name, HOMING_RANGE_TOL_RAD)
             found[far_side] = final.to_sim(raw_far)
             res.update(far=far_side, far_rad=round(found[far_side], 4),
                        far_stored_rad=round(far_file, 4), range_rad=round(rng, 4),
-                       range_stored_rad=round(span, 4))
+                       range_stored_rad=round(span, 4), range_tol_rad=tol)
             log.info("homing: %s's far %s stop at %+.3f rad (joint_calib %+.3f), range "
                      "%.3f rad (joint_calib %.3f)", name, far_side, found[far_side],
                      far_file, rng, span)
-            if rng < span - HOMING_RANGE_TOL_RAD:
+            if rng < span - tol:
                 raise _HomingAbort(
                     f"{name}: its stops are only {rng:.2f} rad apart, joint_calib.py has "
-                    f"{span:.2f}: a false stop (friction, a cable, a foot in the way?)")
+                    f"{span:.2f} (at most {tol:.2f} less allowed): a false stop "
+                    f"(friction, a cable, a foot in the way?)")
+            if rng < span - HOMING_RANGE_TOL_RAD:
+                log.warning("homing: %s's range is %.3f rad short of joint_calib.py's, "
+                            "allowed by its own tolerance %.2f "
+                            "(fleet_config.HOMING_RANGE_TOL_BY_JOINT)", name, span - rng, tol)
             self.phases[name] = f"off its far {far_side} stop"
             back = raw_far + into * margin
             yield from self._move({name: (raw_far, back)}, HOMING_BACKOFF_S)

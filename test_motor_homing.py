@@ -68,11 +68,16 @@ def true_q(fleet, j: str) -> float:
 
 def with_stops(fleet, start_off: float = 0.3) -> None:
     """Motion on, hard stops at TEST_CAL's angles (true frame), each joint start_off rad
-    short of its homing stop."""
+    short of its homing stop. The fake drives' speed capped below the service's own
+    over-speed e-stop (5.4 rad/s at the joint; 20 turns/s = 4.9 at a knee, 4.4 at an
+    ankle): they have no inertia, and when the test machine stalls the service's loop,
+    a timed move's setpoint jumps ahead and they chase it at their cap (30 turns/s =
+    7.4 rad/s tripped it, 2026-12-09)."""
     fleet.od_move = True
     for j in OD:
         c, (lo, hi) = true_cal(j), TEST_CAL[j][2]
         fleet.od_stops[fleet.od_id[j]] = tuple(sorted((c.to_raw(lo), c.to_raw(hi))))
+        fleet.od_vmax[fleet.od_id[j]] = 20.0
         place(fleet, j, stop_q(j) + away(j) * start_off)
     settle()
 
@@ -407,6 +412,34 @@ def test_a_false_far_stop_aborts(service, fleet, fast, zero_mode, parallel):
     limits_back(fleet, OD)
 
 
+@pytest.mark.parametrize("short, passes", [(0.3, True), (0.6, False)])
+def test_a_joint_with_its_own_range_tolerance(service, fleet, fast, zero_mode,
+                                               monkeypatch, short, passes):
+    """fleet_config.HOMING_RANGE_TOL_BY_JOINT (the left knee's dragging bearing,
+    2026-12-09): a joint with 0.5 of its own may come out 0.3 short, not 0.6. The short
+    far stop then is its session limit; the other joints keep the default."""
+    _, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    with_stops(fleet)
+    j = "lower_leg_right"
+    monkeypatch.setattr(ms, "HOMING_RANGE_TOL_BY_JOINT", {j: 0.5})
+    c, (lo, hi) = true_cal(j), TEST_CAL[j][2]
+    fleet.od_stops[fleet.od_id[j]] = tuple(sorted((c.to_raw(lo), c.to_raw(hi - short))))
+    assert ctl.request("home", speed=3.0)["ok"]
+    st = wait_homing(ctl, 40.0)
+    r = st["homing"]["results"][j]
+    assert r["range_rad"] == pytest.approx(span(j) - short, abs=2e-3)
+    assert r["range_tol_rad"] == 0.5
+    assert st["homing"]["results"]["foot_left"]["range_tol_rad"] == ms.HOMING_RANGE_TOL_RAD
+    if passes:
+        assert st["homing"]["error"] is None and st["all_calibrated"], st["estop_reason"]
+        assert st["joints"][j]["stops_rad"] == pytest.approx([lo, hi - short], abs=2e-3)
+    else:
+        assert st["estopped"] and "apart" in st["estop_reason"], st["estop_reason"]
+        assert "at most 0.50 less" in st["estop_reason"]
+    limits_back(fleet, OD)
+
+
 def test_a_joint_stuck_at_its_stop_aborts_as_stuck(service, fleet, fast, zero_mode):
     """The robot, 2026-12-09: the left knee folded into its stop and couldn't come off
     it (backed off 0.03 of 0.1 rad). That used to read as its far stop at once (the
@@ -526,6 +559,9 @@ def test_homing_config():
         band = real2sim.command_band(c.name)
         assert band[0] <= park[c.name] <= band[1], c.name
     assert isinstance(fleet_config.HOMING_PARALLEL, bool)
+    for j, tol in fleet_config.HOMING_RANGE_TOL_BY_JOINT.items():   # a homed joint,
+        lo, hi = real2sim.stops()[j]                                  # well inside its
+        assert j in fleet_config.HOMING_STOPS and 0 < tol < 0.25 * (hi - lo), j   # range
 
 
 def plan(names, parallel):

@@ -197,6 +197,11 @@ def homing_table(h: dict) -> str:
                f"{'-':>3s} {'-':>8s} {'-':>8s}   {'-':>6s} {'-':>6s}")
         prev = (f"   (previous frame {r['prev_frame_off_rad']:+.3f})"
                 if h.get("mode") == "zero" and "prev_frame_off_rad" in r else "")
+        short = (r["range_stored_rad"] - r["range_rad"]) if "range_rad" in r else 0.0
+        if short > 0.05:          # e.g. the left knee's dragging bearing (2026-12-09)
+            prev += (f"   (range {short:.2f} short"
+                     + (f", allowed: {r['range_tol_rad']:.2f}" if "range_tol_rad" in r
+                        else "") + ")")
         rows.append(f"  {n:16s} {r['stop']:>4s} {r['stop_rad']:+8.3f} "
                     f"{r['stop_stored_rad']:+8.3f}   {far}   "
                     f"{r['push_nm']:5.2f}/{r['cap_nm']:<5.2f}{prev}")

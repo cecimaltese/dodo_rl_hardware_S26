@@ -28,7 +28,7 @@ git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hard
 git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
     ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 348 passed, 2 skipped, 2 xfailed (2026-12-09)
+.venv/bin/python -m pytest   # 350 passed, 2 skipped, 2 xfailed (2026-12-09)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -116,9 +116,10 @@ the robot yet.
    current-capped, both stops). The stops were measured by homing in a careful
    `straight` frame and adopted, and `HOMING_SETS_ZERO = True`: each session is
    `odrive_calibrate` → `home` → `enable`, no reference pose. Since 2026-12-09 both
-   legs home at once (~1 min). **Open: the left knee fails homing** (2026-12-09: its
-   back-swing stop 0.24 rad short, then stuck at its fold at 1.06 Nm); until it is
-   looked at, `home --arg far=false` (log 2026-12-09).
+   legs home at once (~1 min). **The left knee's motor bearing drags** (2026-12-09):
+   homing lets its range come out 0.5 rad short (`HOMING_RANGE_TOL_BY_JOINT`). Before
+   policy runs, `home` twice: its "previous frame" offset ≤ ~0.02 (log 2026-12-09 (b),
+   (c)).
 7. **Shafeef's standing policy** (roadmap 4): adapt `rl_env.py` to its contract, add the
    run to `policies/`, rehearse on `sim_service`, then the gantry. Before it runs on the
    robot, settle the IMU's pitch (below).
@@ -264,6 +265,82 @@ behind the CAD's (log 2026-12-04).
 
 ## 4. Log (newest first)
 
+### 2026-12-09 (c) — the left knee's motor bearing drags: its own range tolerance, 0.5 rad
+- **User:** the bearing on top of the left knee's motor drags (more resistance; the
+  motor still spins). In the ODrive GUI the encoder keeps up with every position
+  change. Replacing the bearing is not an option for now: give the left side more play
+  before the e-stop.
+- **It fits:** at the 1.5 A homing cap the knee pushes 1.06 Nm; the drag takes part of
+  that, so its back-swing stalls short (0.24 / 0.26 / 0.39 rad) and once it didn't come
+  off its fold. Gravity needs ≤ 0.13 Nm (log (b)).
+- **Built:** `fleet_config.HOMING_RANGE_TOL_BY_JOINT = {"lower_leg_left": 0.5}`: how
+  much shorter than joint_calib's range a joint's homed stops may come out; the others
+  keep `motor_service.HOMING_RANGE_TOL_RAD` 0.15. A short range let through is logged
+  as a warning; each joint's results carry `range_tol_rad`; the session's far limit is
+  the stall it found (conservative: the band ends 0.1 inside it). Tests: 0.3 short with
+  0.5 of its own passes, the stall becoming its limit; 0.6 short e-stops ("at most 0.50
+  less allowed"). Mutation (the default for every joint) caught. `dodo_ctl home`'s table
+  marks a short range: "(range 0.39 short, allowed: 0.50)". The homing tests' fake
+  drives are capped at 20 motor turns/s now: they have no inertia, and when a loaded
+  test machine stalled the service loop, a move's setpoint jumped and the 30 turns/s
+  chase (7.4 rad/s) tripped the 5.4 rad/s e-stop (1 in ~5 runs with test_dodo_startup).
+  Suite: 351 passed, 2 skipped, 1 xfailed (with the training session's uncommitted
+  `test_mjlab_policy.py`).
+- **The price:** the range check is what catches a false fold stop, and the zero comes
+  from the fold. On the left knee, a fold stalled up to 0.5 short by the same drag now
+  passes. And log (b)'s hand test (the reading drifting ~1.5 rad against the joint
+  while the encoder follows the motor) would mean the transmission slips when the joint
+  is back-driven by hand: not explained yet.
+- **Before trusting it (user):** `home` twice in a row. The second run's table shows each
+  joint's "previous frame" offset, its fold read in the first run's frame: ≤ ~0.02 on
+  all four (as on 12-08) = the left knee's fold repeats under power; more = drift, don't
+  trust its zero. And the legs hang straight at the end. The stuck fold (log 2026-12-09,
+  run 2) can recur: it aborts as "didn't come off its lo stop".
+- **On the robot (user):** `home` twice, both through. The second run's table: every
+  "previous frame" offset ≤ 0.003 (the folds, and so the zeros, repeat under power);
+  feet 3.063 / 3.040 (stored 3.062 / 3.040), right knee 4.879 (4.886). The left knee
+  swung back to +1.663 this time: range **4.942**, 0.093 *longer* than stored, near
+  the right knee's +1.681. So its back-swing stop lies at least there: the 1.18–1.33
+  stalls today were the drag, and joint_calib's +1.570 (12-08 (o)) was probably short
+  too. One run is too few to adopt a new value; the tolerance stays until the bearing
+  is replaced. User: "This is the way."
+- **Not built:** a higher current for the left knee's far approach only, which would keep
+  its range check at 0.15. The option if 0.5 isn't enough or the fold doesn't repeat.
+
+### 2026-12-09 (b) — the left knee's motor-side reading doesn't follow its joint; its motor is electrically fine
+- **User:** both parallel runs (13:01, 13:04) e-stopped on the left knee's back-swing
+  again (+1.306, +1.184 vs +1.570). The left leg lacks part of its cover. The left knee
+  has clearly more resistance: limp, it falls slower and less far than the right. No
+  cable was in the way; the belts look fine.
+- **Runs:** both feet within 0.001 of their stored ranges, both knees' folds exact
+  (−3.279 / −3.198); the right knee's back-swing was cut short by the abort both times.
+  The left knee's back-swing ranges so far: 4.769, 4.849 (12-08), 4.611, 4.585, 4.463.
+- **Not gravity:** the model's lower leg (73 g) and foot (36 g) need ≤ 0.13 Nm at the
+  knee anywhere in the back-swing, foot tucked, against the 1.06 Nm push.
+- **Hand test** (motors limp after the e-stop, readings in that run's frame, recorded
+  passively from motor_states): right knee +1.647 back / −3.138 folded vs its
+  motor-pushed +1.688 / −3.198 (by hand ~0.05 short, as always): its frame held. Left
+  knee, pushed to the same physical ends twice (user: both knees travel the same; folded
+  fully, as homing does): +1.225 / −1.339, then +2.672 / −1.792. Spans of 2.56 and 4.46
+  rad where the right knee's is 4.79, and the frame moved ~1.5 rad. No step anywhere
+  (≤ 0.02 rad per 10 ms frame): the count drifted during the motion.
+- **Phase R/L** (read over CAN, today's calibration): left knee 0.166 Ω / 155.5 µH
+  (12-08 backup 0.166 / 155.9), right knee 0.191 / 145.3 (0.191 / 145.9), feet
+  0.158 / 153.6 and 0.163 / 145.6. Unchanged: no sign of a shorted phase or winding
+  (the ODrive drives phase A against B+C, so a B–C short would show less).
+- **So:** the left knee's motor doesn't stay in step with its joint: the transmission
+  slips (belt teeth, a pulley on its shaft) or the encoder misses counts (its wiring
+  was repaired in November). Homing is right to stop. Its zero can't be trusted, homed
+  or not: **no policy runs until this is fixed.** Log 2026-12-09's `far=false`
+  workaround is withdrawn: it would only hide it.
+- **Next (user):** a mark on the left knee motor's pulley/bell, `python3
+  tools/odrive_config.py watch` (motor_service stopped; node 3 = left knee, motor
+  turns): fold fully, swing back fully, fold fully, three times. The mark back in place
+  at each fold but the count not: the encoder. The mark elsewhere: the transmission
+  slips. A full swing is ~20 motor turns; a hand-pushed fold repeats to ~0.3. Also turn
+  it slowly vs fast: resistance that grows with speed is electrical braking (a short),
+  resistance that doesn't is friction.
+
 ### 2026-12-09 — homing both legs at once; why the left knee e-stopped homing twice
 - **User:** two `home` runs today e-stopped with nothing visibly wrong on the robot:
   why? And home both legs at once (only a foot before its own knee matters).
@@ -318,7 +395,8 @@ behind the CAD's (log 2026-12-04).
   1. Look at it and move it by hand against the right one: binding near full fold
      with the foot tucked, and at the end of the back-swing (a cable, the belt, the
      foot touching the thigh).
-  2. Until then `dodo_ctl home --arg far=false`: all four zeros from their fold-side
+  2. (Withdrawn in log 2026-12-09 (b); see (c).) Until then `dodo_ctl
+     home --arg far=false`: all four zeros from their fold-side
      stops, no back-swing, no range check (so check that the legs hang straight at
      the end), joint_calib's limits. It doesn't help a knee stuck at its fold (that
      aborts, now saying so).
