@@ -382,7 +382,13 @@ class ZmqEnv(Env):
 
     def close(self) -> None:
         log.info(self._loop.stats_str())
-        if self.disable_on_close:
+        if self.disable_on_close and self._states is not None and self._states.estopped:
+            # After an e-stop the service owns the motors: it damps the joints
+            # (motor_service.ESTOP_DAMP_S), then disables them itself. A disable here,
+            # a few ms after the e-stop, would end that damping and drop the robot limp.
+            log.info("service e-stopped: not disabling (it damps the joints, then "
+                     "disables them itself)")
+        elif self.disable_on_close:
             # The commander is going away; without this the service's command
             # watchdog would e-stop 0.5 s later. An explicit disable is the
             # clean end of a session (motors limp — catch the robot).

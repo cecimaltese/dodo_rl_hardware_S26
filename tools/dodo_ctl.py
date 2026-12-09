@@ -26,7 +26,9 @@ dodo_ctl.py — send ctl commands to the motor service (real or sim).
                                               # (legs hanging straight)
     python3 tools/dodo_ctl.py enable          # bumpless; unparks joints to the
                                               # safety band over ~1.5 s
-    python3 tools/dodo_ctl.py disable
+    python3 tools/dodo_ctl.py disable         # limp now (also ends an e-stop's
+                                              # damping: its first 3 s brake the
+                                              # joints, kp 0, before they go limp)
     python3 tools/dodo_ctl.py gains --arg scale=0.5   # PD at half fleet_config's
                                               # kp (kd x sqrt): live, and at enable
     python3 tools/dodo_ctl.py set_zero        # old name for calibrate --pose straight

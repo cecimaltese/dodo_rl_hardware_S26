@@ -138,6 +138,19 @@ class DamiaoJoint:
         is zero"). Prefer set_zero_hardware() for the one-time persistent zero."""
         self._zero_offset = self._read_raw_pos() - current
 
+    def send_damping(self, kd: float) -> None:
+        """A damping-only MIT frame (kp 0, damping kd, no feedforward): brakes the joint
+        and holds no position (motor_service's e-stop, before the fleet goes limp). Its
+        target is the current reading, so even a stiffness that wasn't zero would hold
+        in place, never jump. Like every frame it gets a state reply."""
+        self.motor.send_cmd_mit(
+            target_position=self._read_raw_pos(),
+            target_velocity=0.0,
+            stiffness=0.0,
+            damping=kd,
+            feedforward_torque=0.0,
+        )
+
     def send_limp(self) -> None:
         """Send a zero-gain MIT frame (kp=kd=tau=0): applies NO torque but makes
         the motor report its state — the only way to read a Damiao that has just

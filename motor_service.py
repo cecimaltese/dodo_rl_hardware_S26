@@ -69,8 +69,13 @@ Safety layer:
   * |joint torque| > 0.8 × rated  → that ONE motor to IDLE (professor's spec;
     ODrive torque converted to the joint, fleet_config.ODRIVE_TORQUE_IS_MOTOR_SIDE)
   * motor fault / over-speed / measured over-travel / silent feedback /
-    stalled command stream → full e-stop (all motors disabled, latched until
-    ctl estop_reset)
+    stalled command stream → full e-stop, latched until ctl estop_reset. While
+    enabled, the joints are first DAMPED for ESTOP_DAMP_S (kp 0, their kd: a
+    falling robot is braked, not dropped), then all motors disabled; a joint the
+    damping doesn't brake (runaway, silent, faulted) disables them at once.
+    Disabled (idle, homing): all motors disabled at once. ctl `disable` ends the
+    damping at once, so clients don't send it after an e-stop (ZmqEnv.close,
+    dodo_startup): the service disables the motors when the damping is over.
   * "feedback" always means FRESH feedback (younger than FEEDBACK_FRESH_S):
     both drivers cache their last frame forever, so a joint that stopped
     talking would otherwise look alive with frozen numbers. Silent means: an
@@ -143,6 +148,20 @@ UNPARK_DURATION_S = 1.5      # slow move from outside the command band to its ed
 MAX_GAIN_SCALE = 1.0         # ctl `gains`: never stiffer than fleet_config's
 CLOSED_LOOP_TIMEOUT_S = 1.0  # enable: every ODrive must REPORT closed loop by then
                              # (heartbeats are 10-100 Hz) or the fleet is disabled again
+# E-stop while ENABLED (2026-12-09, user): the robot isn't dropped limp at once (hard
+# falls) but braked: every drive still in its loop becomes a PD with kp 0 and its own
+# kd (fleet_config's, full scale) for ESTOP_DAMP_S. It holds no position, so a falling
+# robot comes down damped. Then the whole fleet goes limp, as an e-stop always did. A
+# damped joint that isn't being braked ends the damping at once (limp): faster than
+# ESTOP_RUNAWAY_FACTOR x its e-stop speed, or still over that speed ESTOP_DAMP_SLOW_S
+# in (a runaway: slipped encoder counts, wrong commutation, which damping would feed),
+# silent, faulted, or an ODrive out of closed loop. Disabled (idle, homing) an e-stop
+# is limp at once; ctl `disable` / `estop_reset` and shutdown end the damping too.
+ESTOP_DAMP_S = 3.0
+ESTOP_RUNAWAY_FACTOR = 2.0
+ESTOP_DAMP_SLOW_S = 0.5
+ESTOP_DAMP_GAINS_EVERY_S = 0.1  # the ODrives' damping gains re-sent this often: a lost
+                                # frame would leave a drive holding its last target
 
 # --- Homing (ctl `home`; which stops, how hard, how fast: fleet_config.HOMING_*) ----
 HOMING_STALL_LAG_RAD = 0.05    # the setpoint this far ahead of the joint (its PD then
@@ -263,6 +282,24 @@ class _JointAdapter:
         else:
             self.joint.cfg.kp, self.joint.cfg.kd = kp, kd
         return kp, kd
+
+    # ── the e-stop's damping (ESTOP_DAMP_S) ──
+    def damping_gains(self) -> None:
+        """ODrive: kp 0 with this joint's full kd (pos_gain 0, its vel_gain), over CAN,
+        in closed loop. A Damiao gets them in every frame (send_damping); its config's
+        kp/kd stay the PD's."""
+        if self.is_odrive:
+            self.joint.set_gains(*real2sim.odrive_gains(self.name, 0.0, self.kd))
+
+    def send_damping(self) -> None:
+        """One tick of damping: a Damiao's kp-0 MIT frame (it answers only frames, so
+        this also keeps its feedback coming); an ODrive's setpoint moved to its reading
+        (no force at pos_gain 0; were that gain frame lost, it holds where it is, not
+        where it was told before)."""
+        if self.is_odrive:
+            self.joint.send_position(self.joint.get_position())
+        else:
+            self.joint.send_damping(self.kd)
 
     # ── normalized state read ─────────────────────────────────────
     def read_state(self) -> dict:
@@ -796,6 +833,8 @@ class MotorService:
 
         self._estopped = False
         self._estop_reason = ""
+        # The e-stop's damping while it lasts: {"joints": [...], "t0", "gains_t"}
+        self._damping: Optional[dict] = None
         self._enabled = False
         self._enabled_at = 0.0          # time.monotonic() of the last enable
         self._stop = threading.Event()
@@ -955,6 +994,11 @@ class MotorService:
             "enabled": self._enabled,
             "estopped": self._estopped,
             "estop_reason": self._estop_reason,
+            # the e-stop's damping while it lasts: which joints, seconds left
+            "estop_damping": None if self._damping is None else {
+                "joints": list(self._damping["joints"]),
+                "left_s": round(max(0.0, ESTOP_DAMP_S - (time.monotonic()
+                                                         - self._damping["t0"])), 2)},
             "all_calibrated": all(a.calibrated for a in self.adapters.values()),
             "gain_scale": self.gain_scale,
             "reference_poses": sorted(set(REFERENCE_POSES) - set(BLOCKED_REFERENCE_POSES)),
@@ -1089,6 +1133,7 @@ class MotorService:
         return {"enabled": True, "unparking": unparking}
 
     def _ctl_disable(self, _args: dict) -> dict:
+        self._end_damping("ctl disable")
         self._disable_all()
         if self._homing_active():
             self._homing.cancel("cancelled by `disable`")
@@ -1114,6 +1159,7 @@ class MotorService:
                                f"pose={'|'.join(usable)} (got {pose!r})")
         if self._enabled:
             raise RuntimeError("refusing calibrate while enabled — disable first")
+        self._refuse_while_damping("calibrate")
         if self._homing_active():
             raise RuntimeError("refusing calibrate while homing (status: homing)")
         todo = {n: a for n, a in self.adapters.items() if a.is_odrive}
@@ -1176,6 +1222,12 @@ class MotorService:
                 "gains": {n: {"kp": round(a.kp * self.gain_scale, 2),
                               "kd": round(a.kd * math.sqrt(self.gain_scale), 3)}
                           for n, a in self.adapters.items()}}
+
+    def _refuse_while_damping(self, what: str) -> None:
+        """The drives are still in their loops while the e-stop damps (ESTOP_DAMP_S)."""
+        if self._damping is not None:
+            raise RuntimeError(f"refusing {what} while the e-stop damps the joints "
+                               f"(ends within {ESTOP_DAMP_S:.0f} s; ctl disable ends it now)")
 
     def _homing_active(self) -> bool:
         return self._homing is not None and self._homing.active
@@ -1291,6 +1343,7 @@ class MotorService:
         Voids those joints' calibration: `calibrate pose=...` again afterwards."""
         if self._enabled:
             raise RuntimeError("refusing odrive_calibrate while enabled — disable first")
+        self._refuse_while_damping("odrive_calibrate")
         if self._homing_active():
             raise RuntimeError("refusing odrive_calibrate while homing (status: homing)")
         names = args.get("joints") or [n for n, a in self.adapters.items() if a.is_odrive]
@@ -1318,6 +1371,7 @@ class MotorService:
     def _ctl_estop_reset(self, _args: dict) -> dict:
         if not self._estopped:
             return {"was_estopped": False}
+        self._end_damping("ctl estop_reset")
         self._estopped = False
         self._estop_reason = ""
         self._got_cmd = False
@@ -1493,13 +1547,113 @@ class MotorService:
     def _estop(self, reason: str):
         if self._estopped:
             return
+        was_enabled = self._enabled
         self._estopped = True
         self._estop_reason = reason
         self._enabled = False
+        damped = (self._start_damping() if was_enabled and not self._homing_active()
+                  else [])
+        if damped:
+            log.error("E-STOP: %s. Damping %s (kp 0, kd only) for %.1f s, then all "
+                      "motors limp.", reason, ", ".join(damped), ESTOP_DAMP_S)
+            return
         log.error("E-STOP: %s. Disabling all motors.", reason)
         self._disable_all()
         if self._homing_active():
             self._homing._finish(reason)   # limits back; an unparked leg uncalibrated
+
+    def _start_damping(self) -> List[str]:
+        """The e-stop's damping (ESTOP_DAMP_S): every joint still in its loop (talking,
+        no fault, not idled; an ODrive in closed loop) to kp 0 with its kd; any other
+        joint disabled now. Returns the damped joints ([]: none, nothing started)."""
+        if ESTOP_DAMP_S <= 0:
+            return []
+        damped = []
+        for name, a in self.adapters.items():
+            st = a.read_state()
+            if (not a.idled and st["has_feedback"] and not st["fault"]
+                    and (not a.is_odrive
+                         or a.joint.axis_state == AXIS_STATE_CLOSED_LOOP_CONTROL)):
+                try:
+                    a.damping_gains()
+                    a.send_damping()
+                    damped.append(name)
+                    continue
+                except Exception as e:
+                    log.error("%s: damping failed (%s): disabling it", name, e)
+            try:
+                a.joint.disable()
+            except Exception as e:
+                log.error("%s: disable failed: %s", name, e)
+        if damped:
+            now = time.monotonic()
+            self._damping = {"joints": damped, "t0": now, "gains_t": now}
+        return damped
+
+    def _damping_tick(self) -> None:
+        """One loop tick of the e-stop's damping; over after ESTOP_DAMP_S."""
+        d = self._damping
+        now = time.monotonic()
+        if now - d["t0"] >= ESTOP_DAMP_S:
+            self._end_damping(f"after {ESTOP_DAMP_S:.1f} s")
+            return
+        resend = now - d["gains_t"] >= ESTOP_DAMP_GAINS_EVERY_S
+        if resend:
+            d["gains_t"] = now
+        for name in d["joints"]:
+            a = self.adapters[name]
+            if a.idled:
+                continue
+            try:
+                if resend:
+                    a.damping_gains()
+                a.send_damping()
+            except Exception as e:
+                log.error("%s: damping frame failed: %s", name, e)
+
+    def _damping_check(self, states: Dict[str, dict]) -> None:
+        """While damping: a joint that isn't being braked ends it at once (limp)."""
+        d = self._damping
+        if d is None:
+            return
+        into = time.monotonic() - d["t0"]
+        for name in d["joints"]:
+            a, st = self.adapters[name], states[name]
+            if a.idled:
+                continue
+            v = abs(st["vel_rad"])
+            why = None
+            if not st["has_feedback"]:
+                why = f"{name} silent"
+            elif st["fault"]:
+                why = f"{name} reported fault: {st['fault']}"
+            elif a.is_odrive and a.joint.axis_state != AXIS_STATE_CLOSED_LOOP_CONTROL:
+                why = f"{name} left closed loop ({axis_state_name(a.joint.axis_state)})"
+            elif v > ESTOP_RUNAWAY_FACTOR * a.vel_limit_rad:
+                why = (f"{name} at {v:.2f} rad/s > {ESTOP_RUNAWAY_FACTOR:g} x "
+                       f"{a.vel_limit_rad:.2f}: a runaway, not braked")
+            elif into > ESTOP_DAMP_SLOW_S and v > a.vel_limit_rad:
+                why = (f"{name} still at {v:.2f} rad/s {into:.2f} s into the damping: "
+                       f"not braked")
+            if why:
+                self._end_damping(why)
+                return
+
+    def _end_damping(self, why: str) -> None:
+        """The e-stop's damping is over: the whole fleet limp, as an e-stop always was,
+        and the ODrives' PD gains back in their RAM (homing and `enable` set their own,
+        but nothing should find a drive left at kp 0)."""
+        if self._damping is None:
+            return
+        self._damping = None
+        log.error("E-STOP damping over (%s): disabling all motors.", why)
+        self._disable_all()
+        for a in self.adapters.values():
+            if a.is_odrive:
+                try:
+                    a.apply_gains(self.gain_scale)
+                except Exception as e:
+                    log.error("%s: restoring its gains failed: %s", a.name, e)
 
     # ── main loop ─────────────────────────────────────────────────
     def run(self):
@@ -1525,12 +1679,16 @@ class MotorService:
                             joint.update()
                         except Exception as e:
                             log.error("%s: update failed: %s", joint.cfg.name, e)
+                # 3b) the e-stop's damping (ESTOP_DAMP_S), while it lasts
+                elif self._damping is not None:
+                    self._damping_tick()
                 # 4) read + publish + protect (also while disabled/e-stopped:
                 #    consumers must SEE the state, not lose the stream)
                 states = {name: a.read_state() for name, a in self.adapters.items()}
                 self._publish_states(states)
                 self._safety_check(states)
                 self._watchdog_check()
+                self._damping_check(states)
 
                 if time.monotonic() - last_stats > 10.0:
                     log.debug(self.loop.stats_str())
@@ -1550,6 +1708,7 @@ class MotorService:
             self._homing.cancel("cancelled: motor_service shut down")
         if self._reader_thread is not None:
             self._reader_thread.join(timeout=1.0)
+        self._end_damping("motor_service shut down")
         self._disable_all()
         if self.dm_controller is not None:
             try:

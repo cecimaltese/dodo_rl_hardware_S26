@@ -466,11 +466,23 @@ def main():
         except SystemExit as e:
             print(e)
         finally:
+            estopped = False
             try:
-                ctl.request("disable", timeout_s=1.0)
-                print("motors disabled.")
-            except Exception as e:
-                print(f"disable failed ({e}) — the service watchdog will e-stop.")
+                estopped = bool(ctl.request("status", timeout_s=1.0).get("estopped"))
+            except Exception:
+                pass
+            if estopped:
+                # After an e-stop the service owns the motors: it damps the joints
+                # (motor_service.ESTOP_DAMP_S), then disables them itself. A disable
+                # here would end that damping at once and drop the robot limp.
+                print("service E-STOPPED: it damps the joints, then disables them "
+                      "itself (tools/dodo_ctl.py disable: limp at once).")
+            else:
+                try:
+                    ctl.request("disable", timeout_s=1.0)
+                    print("motors disabled.")
+                except Exception as e:
+                    print(f"disable failed ({e}) — the service watchdog will e-stop.")
             for s in (pub, sub, ctl):
                 try:
                     s.close()

@@ -28,7 +28,7 @@ git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hard
 git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
     ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 350 passed, 2 skipped, 2 xfailed (2026-12-09)
+.venv/bin/python -m pytest   # 359 passed, 2 skipped, 1 xfailed (2026-12-09)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -266,6 +266,47 @@ behind the CAD's (log 2026-12-04).
 ---
 
 ## 4. Log (newest first)
+
+### 2026-12-09 (f) — an e-stop while enabled damps the joints for 3 s before they go limp
+- **User:** "the estop just disables all motors, which causes some pretty harsh
+  crashes. Can we instead always hand it to a PD controller with P=0? This way we can
+  just damp the fall in any estop situation." Before the hip test of log (e).
+- **Built (`motor_service.py`, `damiao_joint.py`):** `_estop` while ENABLED calls
+  `_start_damping`: every joint still in its loop (fresh feedback, no fault, not
+  idled; an ODrive in closed loop) becomes a PD with kp 0 and its fleet_config kd at
+  full scale (hips 1.5, knees/ankles 0.8 Nm·s/rad), the others are disabled at once.
+  Damiao: `send_damping(kd)`, an MIT frame with stiffness 0 every tick, its target the
+  current reading (and it keeps the replies coming). ODrive: `odrive_gains(kp 0, kd)`
+  = pos_gain 0, its vel_gain, no integrator, re-sent every 0.1 s; its setpoint follows
+  its reading. After `ESTOP_DAMP_S` 3 s (`_end_damping`): every motor disabled, as an
+  e-stop always was, and the ODrives' PD gains back in their RAM.
+- **Ends at once (limp):** a damped joint over `ESTOP_RUNAWAY_FACTOR` 2 × its e-stop
+  speed, or still over it `ESTOP_DAMP_SLOW_S` 0.5 s in (a runaway: slipped counts,
+  wrong commutation, which damping would feed), silent, faulted, or an ODrive out of
+  closed loop; ctl `disable`, `estop_reset`, shutdown. An e-stop while disabled (idle,
+  homing: its drives are in closed loop under a current cap) is limp at once, as
+  before. `calibrate` / `odrive_calibrate` are refused while it damps; `status` has
+  `estop_damping` (joints, seconds left). The torque check's one-motor IDLE and ctl
+  `disable` are unchanged (limp).
+- **Clients no longer cut it short:** `ZmqEnv.close()` (run_policy, sim2sim) and
+  `dodo_startup`'s exit sent `disable` a few ms after the e-stop stopped them, which
+  would have ended the damping at once. After an e-stop they leave the motors to the
+  service now (it disables them when the damping is over); `tools/dodo_ctl.py
+  disable` stays the way to go limp at once.
+- **Tests** (`test_estop_damping.py`, the fake fleet): damps then limp (Damiao frames
+  kp 0 / kd 1.5, enabled; ODrives closed loop at pos_gain 0; after it all disabled,
+  gains restored); limp at once while disabled; a runaway; a joint not slowing down;
+  a faulted drive disabled, the others damped; `disable` / `estop_reset` end it; an
+  abort during homing is limp at once; a ZmqEnv closing on the e-stop leaves it alone
+  (and still disables on a clean end). Mutations caught: no damping, no runaway check,
+  no slow-down check, gains not restored, damping during homing, `disable` leaving it,
+  ZmqEnv disabling after the e-stop. dodo_startup's branch is untested (sim_service
+  has no e-stop).
+- Suite: 359 passed, 2 skipped, 1 xfailed.
+- **Not yet on the robot.** The kd are the PD stand's, which run stably on these
+  drives; whether 3 s and these kd brake a fall well enough is for the robot to show.
+  The hips' damping term barely showed in the policy runs' torques (log (e)): their
+  share of the braking may be smaller than kd 1.5 says; the hip test will tell.
 
 ### 2026-12-09 (e) — `2026-12-08_21-15-36` on the robot: stands; stepping in place e-stops 0.4 s in; the hips' torque lags their PD
 - **User:** README step 8 with the retrained policy: the stand run "worked perfectly";
