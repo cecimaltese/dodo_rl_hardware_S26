@@ -56,9 +56,10 @@ Joint calibration per session, two ways (the Damiaos keep their measured zeros):
     current capped (fleet_config.HOMING_*), so the push can't exceed ~1 Nm whatever
     the setpoint, and takes its zero from there (the stop reads its measured angle);
     then into its other stop, the range checked, both stops becoming this session's
-    limits; then parks the legs straight and limp. Until the stops' angles are
-    re-measured (fleet_config.HOMING_SETS_ZERO) it only measures them in the frame
-    `calibrate` gave (zero=false). See _Homing.
+    limits; then parks the legs straight and limp. Both legs at once (feet, then
+    knees; fleet_config.HOMING_PARALLEL), or one joint at a time (parallel=false).
+    Until the stops' angles are re-measured (fleet_config.HOMING_SETS_ZERO) it only
+    measures them in the frame `calibrate` gave (zero=false). See _Homing.
   * both only while DISABLED. Check the result with visualize_hardware.py BEFORE
     starting the service, or `status` after.
 
@@ -124,7 +125,7 @@ from fleet_config import (DM_JOINTS, OD_JOINTS, DM_CHANNEL, OD_CHANNEL, BUSTYPE,
                           ODRIVE_TORQUE_IS_MOTOR_SIDE, ODRIVE_TORQUE_CONSTANT,
                           STOP_MARGIN_RAD, HOMING_STOPS, HOMING_AFTER,
                           HOMING_CURRENT_A, HOMING_SPEED_RAD_S, HOMING_PARK_POSE,
-                          HOMING_SETS_ZERO, HOMING_FAR_STOPS)
+                          HOMING_SETS_ZERO, HOMING_FAR_STOPS, HOMING_PARALLEL)
 
 log = logging.getLogger("motor_service")
 
@@ -152,6 +153,12 @@ HOMING_DWELL_S = 0.3           # then held pushing this long; the stop = the mea
 HOMING_SETTLED_RAD = 0.01      # whose spread may be at most this (else it is creeping:
                                # not a hard stop, or its transmission slipping)
 HOMING_BACKOFF_S = 0.5         # off the stop by STOP_MARGIN_RAD (to the band's edge)
+# After a move the next step builds on (off a stop; the foot back to tucked): the joint
+# within this of its setpoint, at most this long after the move, else it is stuck (the
+# left knee at its fold, 2026-12-09). Unchecked, a joint stuck at a stop read as its
+# OTHER stop at once: its setpoint was already ahead of it.
+HOMING_REACH_TOL_RAD = 0.05
+HOMING_REACH_S = 1.0
 HOMING_PARK_SPEED_RAD_S = 1.0  # the leg to HOMING_PARK_POSE: at most this fast (peak)
 HOMING_MIN_PARK_S = 2.0
 HOMING_SETTLE_S = 0.3          # holding the park pose before going limp
@@ -313,7 +320,14 @@ class _Homing:
     """One run of ctl `home`, stepped by the main loop once per tick: `_run` is a
     generator, and each `yield` waits for the next tick.
 
-    Per joint, in fleet_config.HOMING_STOPS' order:
+    Order (`_plan`): parallel (fleet_config.HOMING_PARALLEL), the legs in lockstep:
+    each leg's first joint side by side (the feet), then the joints that come after
+    those (the knees, HOMING_AFTER), each stage starting together and waiting for its
+    slowest joint; then all legs park together. Not parallel: one joint at a time in
+    HOMING_STOPS' order, each leg parked after its last joint. Joints run side by side
+    by stepping their generators in turn every tick (`_together`).
+
+    Per joint:
       1. Its drive's motor current is capped (Set_Limits, RAM only), the full PD gains
          go in, the setpoint is preset where the joint is, and the loop closes.
       2. Its homing stop (_to_stop): the setpoint moves toward it at `speed`, never
@@ -325,31 +339,34 @@ class _Homing:
          the joint's range (+ margin), too fast, a drive fault or leaving closed loop.
       3. With zero=True that reading becomes the stop's angle in joint_calib.py
          (sim_lo/sim_hi); with zero=False the frame stays and the stop is read in it.
-      4. It backs off by STOP_MARGIN_RAD.
+      4. It backs off by STOP_MARGIN_RAD, and must get there (`_reach`): a joint that
+         can't come off its stop is stuck there (caught, binding), an abort.
       5. With far=True, its other stop the same way: the range between them must not be
          HOMING_RANGE_TOL_RAD shorter than joint_calib.py's (a false stop). Then off
          it, and back to the homing stop's edge if a later joint needs it there.
       6. Held there while the rest of its leg homes (a foot stays tucked while its
          knee folds and swings back).
-    After a leg's last joint, the leg moves to HOMING_PARK_POSE, goes limp, and its
-    drives get their saved limits back; only then do its joints count as calibrated,
+    After a leg's last joint (parallel: after the last stage, all legs together), the
+    leg moves to HOMING_PARK_POSE, goes limp, and its drives get their saved limits
+    back; only then do its joints count as calibrated,
     with the stops this run found as the session's limits (band and over-travel check;
     with far=False the far one stays joint_calib.py's). On any abort or cancel: every
     drive it holds goes limp, the limits go back, and the joints of a leg not yet
-    parked are uncalibrated."""
+    parked are uncalibrated (in parallel, until the end: every leg's)."""
 
     def __init__(self, svc: "MotorService", names: List[str], current_a: float,
-                 speed: float, zero: bool, far: bool):
+                 speed: float, zero: bool, far: bool, parallel: bool = True):
         self.svc = svc
         self.names = names
         self.current_a = current_a
         self.speed = speed
         self.zero = zero
         self.far = far
+        self.parallel = parallel
         self.active = True
         self.error: Optional[str] = None
-        self.phase = "starting"
-        self.joint: Optional[str] = None
+        self.phase = "starting"               # the run's: starting, done, failed
+        self.phases: Dict[str, str] = {}      # each joint it is moving now -> its phase
         self.t0 = time.monotonic()
         self.results: Dict[str, dict] = {n: {"stop": HOMING_STOPS[n]} for n in names}
         self._closed: Dict[str, float] = {}   # in closed loop under homing -> raw setpoint
@@ -366,7 +383,19 @@ class _Homing:
         return self.current_a * ODRIVE_TORQUE_CONSTANT * real2sim.gear_ratio(name)
 
     def report(self) -> dict:
-        return {"active": self.active, "phase": self.phase, "joint": self.joint,
+        """`phases`: each joint it is moving now -> its phase; `phase`: those as one
+        line ("foot_left, foot_right: to its hi stop", or "foot_left: at its hi stop;
+        foot_right: ..."), or the run's own state (starting, done, failed); `joint`:
+        those joints, comma-separated."""
+        phases = dict(self.phases)
+        same: Dict[str, List[str]] = {}
+        for n, p in phases.items():
+            same.setdefault(p, []).append(n)
+        return {"active": self.active,
+                "phase": "; ".join(f"{', '.join(ns)}: {p}" for p, ns in same.items())
+                         or self.phase,
+                "phases": phases, "joint": ", ".join(phases) or None,
+                "parallel": self.parallel,
                 "mode": "zero" if self.zero else "measure", "far": self.far,
                 "current_a": self.current_a, "speed_rad_s": self.speed,
                 "park_pose": HOMING_PARK_POSE, "error": self.error,
@@ -418,7 +447,7 @@ class _Homing:
             self.results[n]["calibrated"] = False
         self._pending.clear()
         self.phase = "done" if error is None else "failed"
-        self.joint = None
+        self.phases.clear()
         if error is None:
             log.info("homing done (%s): %s", "zeros from the stops" if self.zero
                      else "measured, frames kept", self.results)
@@ -451,12 +480,63 @@ class _Homing:
                                    f"lost encoder counts?)")
 
     # ── the run ──
+    def _plan(self) -> List[Tuple[str, List[str]]]:
+        """The run as steps: ("home", joints homed side by side) and ("park", joints
+        parked together). Parallel: by rank, the joints that need no other first (the
+        feet), then those that come after them (the knees, HOMING_AFTER), then all
+        park. Otherwise one joint at a time, each leg parked after its last joint."""
+        if not self.parallel:
+            plan = []
+            for i, n in enumerate(self.names):
+                plan.append(("home", [n]))
+                leg = _leg(n)
+                if all(_leg(m) != leg for m in self.names[i + 1:]):
+                    plan.append(("park", [m for m in self.names[:i + 1] if _leg(m) == leg]))
+            return plan
+        rank: Dict[str, int] = {}
+        for n in self.names:          # HOMING_STOPS' order: a joint after the one it needs
+            rank[n] = rank.get(HOMING_AFTER.get(n), -1) + 1
+        stages = [[n for n in self.names if rank[n] == r]
+                  for r in range(max(rank.values()) + 1)]
+        return [("home", s) for s in stages] + [("park", list(self.names))]
+
     def _run(self):
-        for i, name in enumerate(self.names):
-            yield from self._home_one(name)
-            leg = _leg(name)
-            if all(_leg(n) != leg for n in self.names[i + 1:]):
-                yield from self._park([n for n in self.names[:i + 1] if _leg(n) == leg])
+        for step, names in self._plan():
+            if step == "home":
+                yield from self._together([self._home_one(n) for n in names])
+            else:
+                yield from self._park(names)
+
+    @staticmethod
+    def _together(gens):
+        """Run these generators side by side: each one step per tick, until all are
+        done. An abort in any one ends the whole run (the e-stop takes every drive)."""
+        gens = list(gens)
+        while gens:
+            for g in list(gens):
+                try:
+                    next(g)
+                except StopIteration:
+                    gens.remove(g)
+            if gens:
+                yield
+
+    def _reach(self, a: _JointAdapter, target: float, stuck: str):
+        """After a move the next step builds on: wait until the joint is within
+        HOMING_REACH_TOL_RAD of `target` (raw), at most HOMING_REACH_S; else abort,
+        `stuck` saying where. Without it, a joint stuck at a stop would read as its
+        other stop at once: the next approach's setpoint would already lead it."""
+        t0 = time.monotonic()
+        while True:
+            off = abs(self._state(a)["pos_native"] - target) * a.cal.scale
+            if off <= HOMING_REACH_TOL_RAD:
+                return
+            if time.monotonic() - t0 > HOMING_REACH_S:
+                raise _HomingAbort(
+                    f"{a.name} {stuck}: still {off:.3f} rad from its setpoint "
+                    f"{HOMING_REACH_S:.1f} s after the move, pulled with up to "
+                    f"{self.cap_nm(a.name):.2f} Nm (caught on something, or binding there)")
+            yield
 
     def _move(self, paths: Dict[str, Tuple[float, float]], duration: float):
         """Smoothstep each joint's setpoint from raw r0 to raw r1 over `duration`."""
@@ -477,7 +557,7 @@ class _Homing:
         HOMING_DWELL_S. Returns (the stop's raw reading: the mean while pushed, rad
         travelled, mean |torque| [Nm]). A generator: `... = yield from _to_stop(...)`."""
         j, name, scale = a.joint, a.name, a.cal.scale
-        self.phase = f"to its {label} stop"
+        self.phases[name] = f"to its {label} stop"
         raw0 = self._state(a)["pos_native"]
         sp = self._closed[name]                      # on from the setpoint it is held at
         t_start = t_last = time.monotonic()
@@ -517,7 +597,7 @@ class _Homing:
                 self._closed[name] = sp
             yield
 
-        self.phase = f"at its {label} stop"
+        self.phases[name] = f"at its {label} stop"
         pos_s, tq_s = [], []
         t1 = time.monotonic()
         while time.monotonic() - t1 < HOMING_DWELL_S or len(pos_s) < 3:
@@ -545,7 +625,7 @@ class _Homing:
         into = (-1.0 if side == "lo" else 1.0) * a.cal.sign   # raw direction of the stop
         margin = STOP_MARGIN_RAD / scale                       # the back-off, raw
         res = self.results[name]
-        self.joint, self.phase = name, "closing the loop"
+        self.phases[name] = "closing the loop"
         if a.calibrated:
             self._prev[name] = a.cal
         a.calibrated = False     # unknown until the stop: no over-travel judging till then
@@ -595,10 +675,11 @@ class _Homing:
                  f"; previous frame {res['prev_frame_off_rad']:+.3f} rad off"
                  if prev is not None else "")
 
-        # 4. Off it, to where the command band starts.
-        self.phase = f"off its {side} stop"
+        # 4. Off it, to where the command band starts: really off it.
+        self.phases[name] = f"off its {side} stop"
         hold = raw_stop - into * margin
         yield from self._move({name: (raw_stop, hold)}, HOMING_BACKOFF_S)
+        yield from self._reach(a, hold, f"didn't come off its {side} stop")
         found = {side: final.to_sim(raw_stop), far_side: far_file}
 
         # 5. Its other stop: the range, and this session's far limit.
@@ -617,15 +698,17 @@ class _Homing:
                 raise _HomingAbort(
                     f"{name}: its stops are only {rng:.2f} rad apart, joint_calib.py has "
                     f"{span:.2f}: a false stop (friction, a cable, a foot in the way?)")
-            self.phase = f"off its far {far_side} stop"
+            self.phases[name] = f"off its far {far_side} stop"
             back = raw_far + into * margin
             yield from self._move({name: (raw_far, back)}, HOMING_BACKOFF_S)
+            yield from self._reach(a, back, f"didn't come off its far {far_side} stop")
             if any(HOMING_AFTER.get(n) == name for n in self.names):
                 # 6. A later joint needs it at its homing stop's edge (the foot tucked).
-                self.phase = f"back to its {side} stop's edge"
+                self.phases[name] = f"back to its {side} stop's edge"
                 yield from self._move({name: (back, hold)}, max(
                     HOMING_MIN_PARK_S,
                     1.5 * abs(hold - back) * scale / HOMING_PARK_SPEED_RAD_S))
+                yield from self._reach(a, hold, f"didn't get back to its {side} stop's edge")
         if not found["lo"] < found["hi"]:
             raise _HomingAbort(f"{name}: stops at {found} rad: inconsistent")
         # The session's limits: the stops it found (the zero mode's homing stop is
@@ -633,13 +716,16 @@ class _Homing:
         self._stops[name] = (None if self.zero and not self.far
                              else (found["lo"], found["hi"]))
         res["limits_rad"] = [round(found["lo"], 4), round(found["hi"], 4)]
+        self.phases.pop(name, None)       # done: held where it is (a foot: tucked)
 
     def _park(self, names: List[str]):
-        """The leg to HOMING_PARK_POSE (its final frames), then limp, limits back."""
+        """These joints (a leg, or all legs) to HOMING_PARK_POSE (their final frames),
+        then limp, limits back."""
         pose = real2sim.resolve_pose(
             {n: REFERENCE_POSES[HOMING_PARK_POSE][n] for n in names},
             {n: self.svc.adapters[n].stops for n in names})
-        self.joint, self.phase = ", ".join(names), f"to the {HOMING_PARK_POSE} pose"
+        for n in names:
+            self.phases[n] = f"to the {HOMING_PARK_POSE} pose"
         paths, dist = {}, 0.0
         for n in names:
             cal = self._final[n]
@@ -668,6 +754,7 @@ class _Homing:
             a.set_stops(self._stops.get(n))       # the session's limits
             self._pending.discard(n)
             self.results[n]["calibrated"] = True
+            self.phases.pop(n, None)
         log.info("homing: %s parked at `%s` and limp", names, HOMING_PARK_POSE)
 
 
@@ -1089,11 +1176,12 @@ class MotorService:
     def _ctl_home(self, args: dict) -> dict:
         """Home the knees and ankles against their hard stops (fleet_config.HOMING_*),
         robot on the gantry, legs hanging free, while DISABLED. THE KNEE/ANKLE MOTORS
-        MOVE: one joint at a time, feet first, each slowly into its stop with its
-        drive's current capped (1.5 A: ~1.1 Nm at the joint), then each leg to the
-        park pose (`straight`) and limp. Non-blocking, ~1 min: `status` shows
-        `homing` (phase, then per joint the stop, travel, push, and the stop's angle in
-        the frame it had before). Any check that trips e-stops (see _Homing).
+        MOVE: both legs at once, feet first, each joint slowly into its stops with its
+        drive's current capped (1.5 A: ~1.1 Nm at the joint), then the legs to the
+        park pose (`straight`) and limp. Non-blocking, ~1 min (~2 one joint at a time):
+        `status` shows `homing` (each moving joint's phase, then per joint the stop,
+        travel, push, and the stop's angle in the frame it had before). Any check that
+        trips e-stops (see _Homing).
 
         Args: current=<A> (default HOMING_CURRENT_A, at most HOMING_MAX_CURRENT_A),
         speed=<rad/s>, joints=[...] (default all; a knee needs its foot),
@@ -1101,7 +1189,8 @@ class MotorService:
         joint's zero from its stop; zero=false only MEASURES the stops in the frame
         `calibrate` gave, which stays (refused uncalibrated). far=<bool> (default
         fleet_config.HOMING_FAR_STOPS): each joint's other stop too, the range checked;
-        both become the session's limits."""
+        both become the session's limits. parallel=<bool> (default
+        fleet_config.HOMING_PARALLEL): both legs at once; false: one joint at a time."""
         if self._estopped:
             raise RuntimeError(f"e-stopped ({self._estop_reason}) — estop_reset first")
         if self._enabled:
@@ -1116,7 +1205,8 @@ class MotorService:
             raise RuntimeError(f"speed {speed} rad/s: must be in (0, {HOMING_MAX_SPEED_RAD_S}]")
         zero = args.get("zero", HOMING_SETS_ZERO)
         far = args.get("far", HOMING_FAR_STOPS)
-        for k, v in (("zero", zero), ("far", far)):
+        parallel = args.get("parallel", HOMING_PARALLEL)
+        for k, v in (("zero", zero), ("far", far), ("parallel", parallel)):
             if not isinstance(v, bool):
                 raise RuntimeError(f"{k}={v!r}: true or false")
         if zero and not HOMING_SETS_ZERO:
@@ -1160,18 +1250,24 @@ class MotorService:
                    else None)
             if why:
                 raise RuntimeError(f"refusing home: {n}: {why}")
-        self._homing = _Homing(self, names, current, speed, zero, far)
+        self._homing = _Homing(self, names, current, speed, zero, far, parallel)
         push = {n: round(self._homing.cap_nm(n), 2) for n in names}
-        log.warning("home %s (%s%s): THE KNEE/ANKLE MOTORS MOVE, one at a time, into "
-                    "their stops at %.2f rad/s, current capped at %.1f A (%s Nm); then "
-                    "each leg to `%s` and limp", names,
+        log.warning("home %s (%s%s): THE KNEE/ANKLE MOTORS MOVE, %s, into their stops "
+                    "at %.2f rad/s, current capped at %.1f A (%s Nm); then the legs to "
+                    "`%s` and limp", names,
                     "zeros from the stops" if zero else "measuring, frames kept",
-                    ", both stops" if far else "", speed, current, push, HOMING_PARK_POSE)
+                    ", both stops" if far else "",
+                    "both legs at once" if parallel else "one joint at a time",
+                    speed, current, push, HOMING_PARK_POSE)
+        # A leg: ~55 s with both stops (~25 s without) at 0.3 rad/s, ~80 % of it the
+        # approaches; side by side, the legs take one leg's time.
+        legs = 1 if parallel else len({_leg(n) for n in names})
+        est = legs * (55 if far else 25) * (0.2 + 0.8 * 0.3 / speed)
         return {"started": names, "mode": "zero" if zero else "measure", "far": far,
-                "current_a": current, "push_nm": push, "speed_rad_s": speed,
-                "park_pose": HOMING_PARK_POSE,
-                "note": f"~{2 if far else 1} min. Watch status homing; robot on the "
-                        f"gantry, legs free. `disable` stops it (the legs go limp)."}
+                "parallel": parallel, "current_a": current, "push_nm": push,
+                "speed_rad_s": speed, "park_pose": HOMING_PARK_POSE,
+                "note": f"~{max(5, 5 * round(est / 5))} s. Watch status homing; robot on "
+                        f"the gantry, legs free. `disable` stops it (the legs go limp)."}
 
     def _busy_drives(self) -> Dict[str, str]:
         """ODrives in a state other than IDLE while the fleet is disabled: calibrating."""

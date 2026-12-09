@@ -177,7 +177,7 @@ BLOCKED_REFERENCE_POSES = {
 #     stops the command band and the over-travel check use), and it backs off to the
 #     band's edge, held there while the rest of its leg homes;
 # then the leg moves to HOMING_PARK_POSE, goes limp, and the drive gets its saved
-# limits back. Damiaos stay limp throughout. Order: as listed, one joint at a time.
+# limits back. Damiaos stay limp throughout. Order: HOMING_PARALLEL below.
 #
 # Ankles toe-down ("hi") first, then the knee of the same leg folded ("lo"): a foot
 # that isn't tucked stops the knee's fold ~0.1 rad short (HANDOFF log 2026-12-01 (d)),
@@ -191,6 +191,15 @@ HOMING_STOPS = {
 }
 # joint -> the joint homed (and held at its stop) BEFORE it, in the same run.
 HOMING_AFTER = {"lower_leg_left": "foot_left", "lower_leg_right": "foot_right"}
+# Both legs at once (ctl `home parallel=`; user, 2026-12-09, HANDOFF log 2026-12-09):
+# in lockstep, both feet (each its two stops), then both knees, then both legs park.
+# Within a leg HOMING_AFTER still holds; nothing ties the legs together (own drives,
+# own stops, every check per joint), so it halves the run (~1 min instead of ~2). Any
+# tripped check still e-stops everything, so an abort costs both legs' progress.
+# parallel=false: one joint at a time in HOMING_STOPS' order, each leg parked after
+# its last joint (a right-leg abort keeps the parked left leg); for watching one
+# joint, e.g. the first run after a repair.
+HOMING_PARALLEL = True
 # Each joint's OTHER stop too (ctl `home far=`): after its homing stop it is pushed
 # into the far one the same way (the foot back to tucked after). The range between them
 # is checked against joint_calib.py's (a false stop shows as a short one), and both

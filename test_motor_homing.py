@@ -7,7 +7,8 @@ test_motor_watchdog's FakeFleet with its motion on. Its drives follow their setp
 (first order, speed-capped) up to hard stops placed at TEST_CAL's angles in a "true"
 frame (TRUE_ZERO, unknown to the service), report the torque their PD would ask capped
 by their current limit, and record every Set_Limits and Set_Input_Pos. Homing waits
-and moves are shortened (`fast`); the logic is the robot's.
+and moves are shortened (`fast`); the logic is the robot's. Both legs home at once
+unless a test asks parallel=false (one joint at a time).
 """
 from __future__ import annotations
 
@@ -87,7 +88,8 @@ def fast(monkeypatch):
     for name, v in {"HOMING_MAX_SPEED_RAD_S": 5.0, "HOMING_STALL_S": 0.1,
                     "HOMING_DWELL_S": 0.1, "HOMING_BACKOFF_S": 0.1,
                     "HOMING_MIN_PARK_S": 0.2, "HOMING_PARK_SPEED_RAD_S": 3.0,
-                    "HOMING_OVERSPEED_RAD_S": 8.0, "HOMING_SETTLE_S": 0.1}.items():
+                    "HOMING_OVERSPEED_RAD_S": 8.0, "HOMING_SETTLE_S": 0.1,
+                    "HOMING_REACH_S": 0.3}.items():
         monkeypatch.setattr(ms, name, v)
 
 
@@ -115,7 +117,7 @@ def wait_phase(ctl, joint: str, phase_start: str, timeout_s: float = 10.0) -> di
     t_end = time.monotonic() + timeout_s
     while time.monotonic() < t_end:
         h = status(ctl)["homing"]
-        if h["joint"] == joint and h["phase"].startswith(phase_start):
+        if h["phases"].get(joint, "").startswith(phase_start):
             return h
         assert h["active"], h
         time.sleep(0.01)
@@ -127,32 +129,59 @@ def limits_back(fleet, joints) -> None:
         assert fleet.od_limits[fleet.od_id[j]] == pytest.approx(SAVED), j
 
 
+def first_inputs(fleet) -> dict:
+    """joint -> monotonic time of its first Set_Input_Pos (when homing took it)."""
+    t = {}
+    for when, node, _ in fleet.od_input_log:
+        t.setdefault(node, when)
+    return {j: t[fleet.od_id[j]] for j in OD if fleet.od_id[j] in t}
+
+
+FEET = [j for j in OD if j not in fleet_config.HOMING_AFTER]
+KNEES = [j for j in OD if j in fleet_config.HOMING_AFTER]
+
+
 # ── a full run ───────────────────────────────────────────────────────────────────
 def test_home_zeros_each_joint_at_its_stop_then_parks_the_legs(service, fleet, fast,
                                                                zero_mode):
-    """Feet first, each knee with its foot held tucked; every drive capped before it
-    moves; each zero is the TRUE one (the stop reads its measured angle); each joint's
-    other stop found too, the two becoming the session's limits; the legs end straight
-    and limp with the saved limits back; the robot enables after; and `calibrate`
-    gives joint_calib.py's limits back."""
+    """Both legs at once, in lockstep: both feet, then both knees, each knee with BOTH
+    feet held tucked; every drive capped before it moves; each zero is the TRUE one
+    (the stop reads its measured angle); each joint's other stop found too, the two
+    becoming the session's limits; the legs end straight and limp with the saved
+    limits back; the robot enables after; and `calibrate` gives joint_calib.py's limits
+    back."""
     _, ctl = service
     time.sleep(ms.STARTUP_GRACE_S)
     with_stops(fleet)
-    tucked = []                                 # while a knee homes: its foot's state
-
+    start_off = {j: 0.3 for j in OD}
+    start_off["foot_right"] = 1.5               # the right foot takes longer: the knees
+    place(fleet, "foot_right", stop_q("foot_right") + away("foot_right") * 1.5)  # wait
+    settle()
+    tucked = []                                 # while a knee homes: each foot's state
     phases = []                                 # while a knee homes: its phases
+    lines = []                                  # status `phase` while both feet move
+    mixed = []                                  # a foot and a knee at once, not parking
 
     def watch(st):
         h = st["homing"]
-        if (h and h["active"] and h["joint"] in fleet_config.HOMING_AFTER
-                and h["phase"].startswith("to its")):
-            phases.append(h["phase"])
-            foot = fleet_config.HOMING_AFTER[h["joint"]]
-            tucked.append((foot, fleet.od_state[fleet.od_id[foot]], true_q(fleet, foot)))
+        if not (h and h["active"]):
+            return
+        for j, p in h["phases"].items():
+            if j in fleet_config.HOMING_AFTER and p.startswith("to its"):
+                phases.append(p)
+                for foot in FEET:
+                    tucked.append((foot, fleet.od_state[fleet.od_id[foot]],
+                                   true_q(fleet, foot)))
+        if set(h["phases"]) == set(FEET):
+            lines.append((dict(h["phases"]), h["phase"], h["joint"]))
+        if (set(h["phases"]) & set(FEET) and set(h["phases"]) & set(KNEES)
+                and not all(p.startswith("to the") for p in h["phases"].values())):
+            mixed.append(dict(h["phases"]))
 
     rep = ctl.request("home", speed=3.0)
     assert rep["ok"], rep
     assert rep["started"] == OD and rep["mode"] == "zero" and rep["far"]
+    assert rep["parallel"] is True
     cap = {j: 1.5 * fleet_config.ODRIVE_TORQUE_CONSTANT * real2sim.gear_ratio(j) for j in OD}
     assert rep["push_nm"] == pytest.approx(cap, abs=0.01)
     assert 1.0 < min(cap.values()) and max(cap.values()) < 1.2      # ~1 Nm at the joint
@@ -170,14 +199,23 @@ def test_home_zeros_each_joint_at_its_stop_then_parks_the_legs(service, fleet, f
         assert state == AXIS_STATE_CLOSED_LOOP_CONTROL, foot
         assert q == pytest.approx(stop_q(foot) + away(foot) * m, abs=0.01), foot
 
-    first_input = {}
-    for t, node, _ in fleet.od_input_log:
-        first_input.setdefault(node, t)
-    assert sorted(OD, key=lambda j: first_input[fleet.od_id[j]]) == OD   # one at a time
+    t0 = first_inputs(fleet)                   # lockstep: the feet side by side, then
+    assert max(t0[f] for f in FEET) < min(t0[k] for k in KNEES)        # the knees
+    assert max(t0[f] for f in FEET) - min(t0[f] for f in FEET) < 0.05
+    assert max(t0[k] for k in KNEES) - min(t0[k] for k in KNEES) < 0.05
+    assert not mixed, mixed[:3]                # no knee before BOTH feet are done
+    assert lines, "never saw both feet moving at once"
+    for ph, line, joint in lines:              # the status line names them, grouped
+        assert joint == ", ".join(ph)
+        if len(set(ph.values())) == 1:
+            assert line == f"{', '.join(ph)}: {next(iter(ph.values()))}", line
+        else:
+            assert all(f"{j}: {p}" in line for j, p in ph.items()), line
+    first_input = {fleet.od_id[j]: t for j, t in t0.items()}
     for j in OD:
         node, r = fleet.od_id[j], h["results"][j]
         assert r["calibrated"] and r["stop_rad"] == pytest.approx(stop_q(j)), j
-        assert r["travel_rad"] == pytest.approx(0.3, abs=0.02), j
+        assert r["travel_rad"] == pytest.approx(start_off[j], abs=0.02), j
         assert r["push_nm"] == pytest.approx(cap[j], rel=0.1), j           # at the cap
         assert "prev_frame_rad" not in r          # it had no frame before
         # the other stop, in the true frame, and the range between them
@@ -204,6 +242,33 @@ def test_home_zeros_each_joint_at_its_stop_then_parks_the_legs(service, fleet, f
     assert ctl.request("calibrate", pose="straight")["ok"]   # a new frame: the file's
     for j in OD:
         assert status(ctl)["joints"][j]["stops_from"] == "joint_calib", j
+
+
+def test_parallel_false_homes_one_joint_at_a_time(service, fleet, fast, zero_mode):
+    """parallel=false: HOMING_STOPS' order, one joint at a time, the left leg parked
+    (limp) before the right foot moves; the same zeros and limits."""
+    _, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    with_stops(fleet)
+    rep = ctl.request("home", speed=3.0, parallel=False)
+    assert rep["ok"] and rep["parallel"] is False, rep
+    st = wait_homing(ctl, 40.0)
+    h = st["homing"]
+    assert h["error"] is None and not h["parallel"], h
+    assert st["all_calibrated"] and not st["estopped"], st["estop_reason"]
+    t0 = first_inputs(fleet)
+    assert sorted(OD, key=t0.get) == OD                                  # one at a time
+    for j in ("foot_left", "lower_leg_left"):     # the left leg done: parked, its limits
+        node = fleet.od_id[j]                      # back, before the right foot moves
+        assert max(t for t, n, _ in fleet.od_input_log if n == node) < t0["foot_right"], j
+        t_back, *lim = fleet.od_limits_log[node][-1]
+        assert t_back < t0["foot_right"] and lim == pytest.approx(SAVED), j
+    for j in OD:
+        r = h["results"][j]
+        assert r["calibrated"] and r["stop_rad"] == pytest.approx(stop_q(j)), j
+        assert r["far_rad"] == pytest.approx(far_q(j), abs=2e-3), j
+        assert true_q(fleet, j) == pytest.approx(0.0, abs=0.02), j      # straight
+    limits_back(fleet, OD)
 
 
 def test_measure_mode_keeps_the_frame_and_reports_each_stop_in_it(service, fleet, fast,
@@ -252,9 +317,10 @@ def test_measure_mode_keeps_the_frame_and_reports_each_stop_in_it(service, fleet
     limits_back(fleet, OD)
 
 
-# ── aborts: e-stop, the drives limp, their limits back, the unparked leg uncalibrated ──
+# ── aborts: e-stop, the drives limp, their limits back, the unparked legs uncalibrated ──
 def test_no_stop_within_the_range_aborts(service, fleet, fast, zero_mode):
-    """The left knee's transmission slips (no stop): homing gives up past its range."""
+    """The left knee's transmission slips (no stop): homing gives up past its range.
+    The right leg, homing alongside and not parked yet, is lost with it."""
     _, ctl = service
     time.sleep(ms.STARTUP_GRACE_S)
     with_stops(fleet)
@@ -265,11 +331,12 @@ def test_no_stop_within_the_range_aborts(service, fleet, fast, zero_mode):
     assert "lower_leg_left" in st["estop_reason"] and "no stop" in st["estop_reason"]
     h = st["homing"]
     assert "no stop" in h["error"] and h["results"]["foot_left"]["stop_rad"]
-    for j in ("foot_left", "lower_leg_left"):     # the left leg never got parked
+    assert h["results"]["foot_right"]["stop_rad"]   # homed alongside, ...
+    for j in OD:                                     # ... but no leg got parked
         assert not st["joints"][j]["calibrated"], j
-    limits_back(fleet, ["foot_left", "lower_leg_left"])
+    limits_back(fleet, OD)
     assert all(s == AXIS_STATE_IDLE for s in fleet.od_state.values())
-    assert fleet.od_limits[fleet.od_id["foot_right"]] is None   # never touched
+    assert not h["phases"] and h["phase"] == "failed"
 
 
 def test_a_joint_moving_away_from_its_stop_aborts(service, fleet, fast, zero_mode):
@@ -299,8 +366,9 @@ def test_a_drive_fault_mid_homing_aborts(service, fleet, fast, zero_mode):
     assert st["estopped"], st
     assert "lower_leg_left" in st["estop_reason"]
     assert "CURRENT_LIMIT_VIOLATION" in st["estop_reason"]
-    limits_back(fleet, ["foot_left", "lower_leg_left"])
-    assert not st["joints"]["foot_left"]["calibrated"]
+    limits_back(fleet, OD)
+    for j in OD:
+        assert not st["joints"][j]["calibrated"], j
 
 
 def test_without_odrive_calibrate_the_loop_wont_close(service, fleet, fast, zero_mode):
@@ -315,16 +383,18 @@ def test_without_odrive_calibrate_the_loop_wont_close(service, fleet, fast, zero
     limits_back(fleet, ["foot_left"])
 
 
-def test_a_false_far_stop_aborts(service, fleet, fast, zero_mode):
+@pytest.mark.parametrize("parallel", [True, False])
+def test_a_false_far_stop_aborts(service, fleet, fast, zero_mode, parallel):
     """Something stops the right knee 1 rad short of its far stop (a cable, friction):
-    the range comes out short. The left leg, parked before, keeps its homing."""
+    the range comes out short. One joint at a time, the left leg, parked before, keeps
+    its homing; side by side it isn't parked yet, and is lost too."""
     _, ctl = service
     time.sleep(ms.STARTUP_GRACE_S)
     with_stops(fleet)
     j = "lower_leg_right"
     c, (lo, hi) = true_cal(j), TEST_CAL[j][2]
     fleet.od_stops[fleet.od_id[j]] = tuple(sorted((c.to_raw(lo), c.to_raw(hi - 1.0))))
-    assert ctl.request("home", speed=3.0)["ok"]
+    assert ctl.request("home", speed=3.0, parallel=parallel)["ok"]
     st = wait_homing(ctl, 40.0)
     assert st["estopped"] and "apart" in st["estop_reason"] and j in st["estop_reason"]
     r = st["homing"]["results"][j]
@@ -332,8 +402,32 @@ def test_a_false_far_stop_aborts(service, fleet, fast, zero_mode):
     for k in ("foot_right", j):
         assert not st["joints"][k]["calibrated"], k
     for k in ("foot_left", "lower_leg_left"):
-        assert st["joints"][k]["calibrated"] and st["joints"][k]["stops_from"] == "homing"
+        assert st["joints"][k]["calibrated"] is not parallel, k
+        assert st["joints"][k]["stops_from"] == ("joint_calib" if parallel else "homing")
     limits_back(fleet, OD)
+
+
+def test_a_joint_stuck_at_its_stop_aborts_as_stuck(service, fleet, fast, zero_mode):
+    """The robot, 2026-12-09: the left knee folded into its stop and couldn't come off
+    it (backed off 0.03 of 0.1 rad). That used to read as its far stop at once (the
+    far approach's setpoint already led it): "stops only 0.03 rad apart". Now: stuck."""
+    _, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    with_stops(fleet)
+    j = "lower_leg_left"
+    node, fold = fleet.od_id[j], true_cal(j).to_raw(stop_q(j))
+    fleet.od_sticky[node] = min(fleet.od_stops[node], key=lambda r: abs(r - fold))
+    assert ctl.request("home", speed=3.0)["ok"]
+    st = wait_homing(ctl, 40.0)
+    reason = st["estop_reason"]
+    assert st["estopped"] and j in reason, reason
+    assert "didn't come off its lo stop" in reason and "apart" not in reason, reason
+    r = st["homing"]["results"][j]
+    assert r["stop_rad"] == pytest.approx(stop_q(j)) and "far_rad" not in r
+    for k in OD:
+        assert not st["joints"][k]["calibrated"], k
+    limits_back(fleet, OD)
+    assert all(s == AXIS_STATE_IDLE for s in fleet.od_state.values())
 
 
 def test_without_the_far_stops_the_limits_stay_joint_calibs(service, fleet, fast,
@@ -362,10 +456,12 @@ def test_disable_cancels_homing_without_an_estop(service, fleet, fast, zero_mode
     st = status(ctl)
     assert not st["estopped"]
     assert not st["homing"]["active"] and "cancelled" in st["homing"]["error"]
-    assert not st["joints"]["foot_left"]["calibrated"]
-    limits_back(fleet, ["foot_left"])
+    for j in FEET:                                  # both were moving
+        assert not st["joints"][j]["calibrated"], j
+    limits_back(fleet, FEET)
     time.sleep(0.05)
-    assert fleet.od_state[fleet.od_id["foot_left"]] == AXIS_STATE_IDLE
+    for j in FEET:
+        assert fleet.od_state[fleet.od_id[j]] == AXIS_STATE_IDLE, j
 
 
 def test_home_refusals(service, fleet, fast, zero_mode):
@@ -377,7 +473,8 @@ def test_home_refusals(service, fleet, fast, zero_mode):
                       ({"current": 5.0}, "current"),
                       ({"speed": 0.0}, "speed"),
                       ({"zero": "yes"}, "true or false"),
-                      ({"far": "yes"}, "true or false")):
+                      ({"far": "yes"}, "true or false"),
+                      ({"parallel": "yes"}, "true or false")):
         rep = ctl.request("home", **args)
         assert not rep["ok"] and why in rep["error"], (args, rep)
 
@@ -428,6 +525,36 @@ def test_homing_config():
         assert cap < 0.5 * fleet_config.DRIVE_TORQUE_LIMIT_NM[c.name], c.name
         band = real2sim.command_band(c.name)
         assert band[0] <= park[c.name] <= band[1], c.name
+    assert isinstance(fleet_config.HOMING_PARALLEL, bool)
+
+
+def plan(names, parallel):
+    return ms._Homing(None, names, 1.5, 0.3, True, True, parallel)._plan()
+
+
+def test_the_plan_side_by_side_and_one_at_a_time():
+    """Side by side: by rank (a knee after its foot), the stages in lockstep, then one
+    park; one at a time: HOMING_STOPS' order, each leg parked after its last joint."""
+    fl, kl, fr, kr = OD
+    assert plan(OD, True) == [("home", [fl, fr]), ("home", [kl, kr]),
+                              ("park", [fl, kl, fr, kr])]
+    assert plan(OD, False) == [("home", [fl]), ("home", [kl]), ("park", [fl, kl]),
+                               ("home", [fr]), ("home", [kr]), ("park", [fr, kr])]
+    assert plan([fl, kl, fr], True) == [("home", [fl, fr]), ("home", [kl]),
+                                        ("park", [fl, kl, fr])]
+    assert plan([fr, kr], True) == [("home", [fr]), ("home", [kr]), ("park", [fr, kr])]
+    assert plan([fl, fr], True) == [("home", [fl, fr]), ("park", [fl, fr])]
+
+
+def test_the_status_line_groups_the_joints_by_phase():
+    h = ms._Homing(None, OD, 1.5, 0.3, True, True)
+    assert h.report()["phase"] == "starting" and h.report()["joint"] is None
+    h.phases.update({"foot_left": "to its hi stop", "foot_right": "to its hi stop"})
+    rep = h.report()
+    assert rep["phase"] == "foot_left, foot_right: to its hi stop"
+    assert rep["joint"] == "foot_left, foot_right" and rep["parallel"] is True
+    h.phases["foot_right"] = "at its hi stop"
+    assert h.report()["phase"] == "foot_left: to its hi stop; foot_right: at its hi stop"
 
 
 def test_set_stop_writes_one_stop_and_keeps_the_rest(tmp_path):

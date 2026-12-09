@@ -132,6 +132,9 @@ class FakeFleet:
         self.od_move = False
         self.od_vel = {c.node_id: 0.0 for c in OD_JOINTS}
         self.od_stops = {c.node_id: None for c in OD_JOINTS}
+        # A raw position the motor can't leave once it got there (a joint stuck at its
+        # stop: the left knee at its fold, 2026-12-09); None = none.
+        self.od_sticky = {c.node_id: None for c in OD_JOINTS}
         self.od_inverted = {c.node_id: False for c in OD_JOINTS}
         self.od_vmax = {c.node_id: 30.0 for c in OD_JOINTS}       # motor turns/s
         self.dm_id = {c.name: c.motor_id for c in DM_JOINTS}
@@ -264,6 +267,8 @@ class FakeFleet:
         new = pos - step if self.od_inverted[node] else pos + step
         if self.od_stops[node] is not None:
             new = min(max(new, self.od_stops[node][0]), self.od_stops[node][1])
+        if self.od_sticky[node] is not None and pos == self.od_sticky[node]:
+            new = pos                                     # stuck there
         self.od_vel[node], self.od_pos[node] = (new - pos) / dt, new
         amps = self.od_limits[node][1] if self.od_limits[node] else 7.0
         cap = amps * fleet_config.ODRIVE_TORQUE_CONSTANT

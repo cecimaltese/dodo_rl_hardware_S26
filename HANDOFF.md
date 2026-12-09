@@ -28,7 +28,7 @@ git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hard
 git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
     ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 343 passed, 2 skipped, 2 xfailed (2026-12-08)
+.venv/bin/python -m pytest   # 348 passed, 2 skipped, 2 xfailed (2026-12-09)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -115,8 +115,10 @@ the robot yet.
    **2026-12-08 (k)–(o): homing instead of by-eye `straight`** (`dodo_ctl home`,
    current-capped, both stops). The stops were measured by homing in a careful
    `straight` frame and adopted, and `HOMING_SETS_ZERO = True`: each session is
-   `odrive_calibrate` → `home` → `enable`, no reference pose. Open: the left knee's
-   back-swing stop varies by 0.08 rad.
+   `odrive_calibrate` → `home` → `enable`, no reference pose. Since 2026-12-09 both
+   legs home at once (~1 min). **Open: the left knee fails homing** (2026-12-09: its
+   back-swing stop 0.24 rad short, then stuck at its fold at 1.06 Nm); until it is
+   looked at, `home --arg far=false` (log 2026-12-09).
 7. **Shafeef's standing policy** (roadmap 4): adapt `rl_env.py` to its contract, add the
    run to `policies/`, rehearse on `sim_service`, then the gantry. Before it runs on the
    robot, settle the IMU's pitch (below).
@@ -198,7 +200,8 @@ behind the CAD's (log 2026-12-04).
 - ~~**No powered homing, ever**~~ (2026-07-06: it could overload the 3D-printed parts
   and belts) → **homing with the drive's current capped** (user, 2026-12-08, log (k)).
   The drive limits the push: 1.5 A ≈ 1.1 Nm at a knee or ankle, under what they carry
-  standing. Feet first, then knees. ctl `home` only, never automatic.
+  standing. Feet first, then knees; both legs at once, in lockstep (user, 2026-12-09;
+  `parallel=false`: one joint at a time). ctl `home` only, never automatic.
   `motor_service` never auto-enables.
 - **The final per-session flow needs no reference pose** (user, 2026-12-08, log (m)):
   `odrive_calibrate` → `home` (zeros and limits from both stops) → `enable`. A
@@ -260,6 +263,67 @@ behind the CAD's (log 2026-12-04).
 ---
 
 ## 4. Log (newest first)
+
+### 2026-12-09 — homing both legs at once; why the left knee e-stopped homing twice
+- **User:** two `home` runs today e-stopped with nothing visibly wrong on the robot:
+  why? And home both legs at once (only a foot before its own knee matters).
+- **Why** (motor_service's log, read from the terminal, and dodo_ctl's tables): both
+  times homing's own range check, on the **left knee**. A tripped check e-stops (every
+  drive limp) before a doubtful zero is kept, so nothing looks broken.
+  1. Run 1: the knee's far (back-swing) stop at +1.332 (joint_calib +1.570): range
+     4.611 vs 4.849, 0.24 short (> `HOMING_RANGE_TOL_RAD` 0.15). Its ranges so far:
+     4.769, 4.849 (12-08 (n), (o)), now 4.611. At 1.06 Nm the back-swing end is no hard
+     stop (friction, gravity on the lifted shank, or something soft), as suspected in
+     12-08 (o). The fold side, where the zero comes from, read −3.279 as every time.
+  2. Run 2 (after `odrive_calibrate`): folded to −3.279 after 4.46 rad (it started
+     swung back, ~+1.18, about where run 1 left it), then did **not come off the
+     fold**: told 0.1 rad off, the motor moved 0.028 and stopped, pulling with up to
+     1.06 Nm. The far approach's stall check then fired on its first ticks (its
+     setpoint already 0.07 ahead of the stuck joint): "far stop" at −3.251, "stops
+     only 0.03 rad apart". Logged 1.015 s after the fold = back-off 0.5 + stall 0.2 +
+     dwell 0.3: no motion at all. Stuck at full fold: binding there (the tucked foot
+     against the thigh?), or the knee's old full-fold trouble (11-26 reading shift and
+     runaway; 12-01 (b) lost encoder counts suspected). Can't tell from the log.
+  - Run 3 (12:42, service restarted, no `odrive_calibrate`): stopped by the user after
+    the left foot's first stop.
+- **Fixed:** after a move the next step builds on (off each stop; the foot back to
+  tucked) the joint must reach its setpoint: within `HOMING_REACH_TOL_RAD` 0.05 rad
+  within `HOMING_REACH_S` 1.0 s, else abort "lower_leg_left didn't come off its lo
+  stop: still 0.07 rad from its setpoint ...". Run 2 now reads as what it was, not as a
+  false far stop. (A drivetrain that gives > 0.05 rad with the link stuck would still
+  pass and show as a short range: the range check stays.)
+- **Built: both legs at once** (`fleet_config.HOMING_PARALLEL = True`, ctl `home
+  parallel=`), in lockstep: both feet (toe-down, toe-up, back to tucked), then both
+  knees (fold, back-swing) with both feet held tucked, then both legs park. ~1 min
+  instead of ~2; each leg's own sequence is unchanged. `_Homing._plan` (the steps) and
+  `_together` (the joints' generators stepped in turn every tick). Any abort still
+  e-stops everything, and no leg is parked before the end, so an abort loses both legs
+  (one at a time, a right-leg abort kept the parked left leg). `parallel=false`: the
+  old order, to watch one joint (e.g. after a repair).
+  - status `homing`: `phases` {joint: phase} of the joints moving now; `phase` is that
+    as one line, grouped ("foot_left, foot_right: to its far lo stop"); `joint` the
+    joints. `dodo_startup.wait_for_homing` prints it (and still reads an older
+    service's `joint`/`phase`).
+- **Tests** (`test_motor_homing.py`, 13 → 18): the full run checks the lockstep (feet
+  start together, knees together once both feet are done, never a foot and a knee at
+  once outside the park; the right foot starts 1.5 rad out, so free-running legs would
+  show) and both feet tucked while either knee homes; `parallel=false` one at a time,
+  the left leg parked before the right foot moves; the false far stop both ways; run 2
+  replayed (FakeFleet `od_sticky`: the knee stuck at its fold) → "didn't come off its
+  lo stop", not "apart"; `_plan` and the status line. Mutations caught: no reach check
+  (gives back the robot's "0.00 rad apart"), free-running legs, never parallel. Suite:
+  348 passed, 2 skipped, 2 xfailed (with the training session's uncommitted
+  `test_mjlab_policy.py`: 349 passed, 1 xfailed). **Not run on the robot yet.**
+- **Next (user, the left knee):**
+  1. Look at it and move it by hand against the right one: binding near full fold
+     with the foot tucked, and at the end of the back-swing (a cable, the belt, the
+     foot touching the thigh).
+  2. Until then `dodo_ctl home --arg far=false`: all four zeros from their fold-side
+     stops, no back-swing, no range check (so check that the legs hang straight at
+     the end), joint_calib's limits. It doesn't help a knee stuck at its fold (that
+     aborts, now saying so).
+  3. Then the back-swing at a firmer push. `current=2.0` also moves the zero (wind-up
+     at the fold); a separate far-stop current would keep the zero's 1.5 A: not built.
 
 ### 2026-12-08 (p) — homing committed on `main` (user)
 - **User:** tested the full procedure (`odrive_calibrate` → `home` → stand): much better

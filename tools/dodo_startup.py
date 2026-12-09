@@ -174,9 +174,9 @@ def wait_for_drives(ctl: ipc.CtlClient, timeout_s: float = 60.0) -> None:
 
 
 HOMING_HOWTO = ("Robot on the gantry, legs hanging FREE (nothing within reach of a "
-                "folding or back-swinging knee). One joint at a time, feet first: each "
+                "folding or back-swinging knee). Both legs at once, feet first: each "
                 "knee/ankle motor slowly pushes its joint into its stops (current capped, "
-                "~1 Nm), then each leg swings to `straight` and goes limp. ~2 min. Stop "
+                "~1 Nm), then the legs swing to `straight` and go limp. ~1 min. Stop "
                 "it with tools/dodo_ctl.py disable.")
 
 
@@ -211,9 +211,11 @@ def wait_for_homing(ctl: ipc.CtlClient, timeout_s: float = 300.0) -> dict:
         h = ctl.request("status").get("homing")
         if not h:
             return {}
-        line = f"{h['joint']}: {h['phase']}" if h.get("joint") else h["phase"]
+        # `phase` names the joints itself (a service from before 2026-12-09: `joint`)
+        line = (h["phase"] if "phases" in h or not h.get("joint")
+                else f"{h['joint']}: {h['phase']}")
         if line != last:
-            print(f"\r  homing {line:60s}", end="", flush=True)
+            print(f"\r  homing {line:80s}", end="", flush=True)
             last = line
         if not h["active"]:
             print()

@@ -8,9 +8,13 @@ dodo_ctl.py — send ctl commands to the motor service (real or sim).
     python3 tools/dodo_ctl.py home            # EVERY SESSION, after odrive_calibrate:
                                               # the knees'/ankles' zeros and limits
                                               # from their stops. THE MOTORS MOVE:
-                                              # each into both its stops, current
-                                              # capped, then the legs straight and
-                                              # limp; waits, prints the stops (~2 min)
+                                              # both legs at once, each joint into
+                                              # both its stops, current capped, then
+                                              # the legs straight and limp; waits,
+                                              # prints the stops (~1 min)
+    python3 tools/dodo_ctl.py home --arg parallel=false
+                                              # the same, one joint at a time (~2 min):
+                                              # to watch one joint
     python3 tools/dodo_ctl.py home --arg zero=false
                                               # after a careful `calibrate --pose
                                               # straight`: re-measures the stops in
