@@ -267,6 +267,40 @@ behind the CAD's (log 2026-12-04).
 
 ## 4. Log (newest first)
 
+### 2026-12-09 (e) — `2026-12-08_21-15-36` on the robot: stands; stepping in place e-stops 0.4 s in; the hips' torque lags their PD
+- **User:** README step 8 with the retrained policy: the stand run "worked perfectly";
+  the stepping run "almost immediately crashed". Recordings `run_1209_stand.npz`
+  (26.8 s of 30: ends with the body tipping back ~8°, joints to 4.8 rad/s: a push or
+  the gantry? not asked yet), `run_1209_step.npz` (5.4 s).
+- **The step run:** standing still 0–5 s (as the stand run: joints ≤ 0.16 rad/s, gyro
+  ≤ 0.04 rad/s). At 5.00 s the yaw 0.15 command starts the gait clock; the first 40 ms
+  match sim (same targets); from 5.06 s the body rocks side to side, ~6 Hz and growing
+  (roll ±5°, roll rate 3.7 rad/s, hip pitch torque −8 → +12 Nm within 60 ms); the
+  recording ends at 5.38 s with the left knee at 5.0 rad/s, the left ankle 4.8:
+  almost certainly the 5.4 rad/s e-stop (motor_service's terminal has the reason).
+  The same run in sim (in-process sim_service, the same recorder): steps at 3.3
+  steps/s, joints ≤ 3.1 rad/s.
+- **The hips' torque doesn't follow their PD when the target moves** (every robot
+  recording, 12-08 and 12-09: run2, run_1208_*, run_1209_*): statically the Damiao hips hold
+  exactly kp 150 × error (thR −8.8 mrad → −1.31 Nm, read −1.24); moving, each 20 ms
+  sample is ~0.5 × the new PD demand + 0.5 × the previous torque (fit R² 0.96–1.00), and
+  the kd term doesn't show (fitted kp ~70, kd ~0). The ODrive knees/ankles follow their
+  PD at once (kp ~50, kd ~0.77). Whether the motors act or only report it so, 50 Hz
+  can't tell. Their velocity readings match d(pos)/dt.
+- **What reproduces it in sim** (scratch `faults/` + `rec1209/tau_lag.py`, the step
+  run's schedule; "crash" = still while standing, > 5.4 rad/s 0.8–1 s after stepping
+  starts): the IMU 15 ms late, or 68 Hz + 10 ms late; the hips without damping (kd 0);
+  the hips' torque 10 ms late. Not: the left knee's bearing drag (friction 0.3/0.7 Nm),
+  hip friction 0.5 Nm, knee/ankle compliance 60 Nm/rad, hip backlash 2°, commands 15
+  ms late, hip torque 5 ms late, half-stiff hips, a 15 ms first-order lag on the hip
+  torque (which gives the robot's fit; ≥ 18 ms makes the sim hips chatter standing,
+  unlike the robot). Training randomizes command delay 0–8 ms and PD gains ±20 %:
+  no sensor delay, no drive lag. Standing doesn't need the margin; stepping does.
+- **Next:** a passive full-rate recording of the hips (`tools/imu_latency.py --save`,
+  PD stand, rocked by hand: the raw CAN frames carry the kp/kd/targets the hips receive
+  and their replies); retrain with the IMU delay and the hips' lag/damping randomized
+  (user's call).
+
 ### 2026-12-09 (d) — the left hip pitch's zero moved when the leg was remounted (first read as a slip)
 - **User:** in the startup (odrive_calibrate → home → enable → run_policy's ramp to
   `stand`) the left leg's hip pitch doesn't move; the left hip roll does. `damiao_probe`
@@ -436,6 +470,152 @@ behind the CAD's (log 2026-12-04).
      aborts, now saying so).
   3. Then the back-swing at a firmer push. `current=2.0` also moves the zero (wind-up
      at the fold); a separate far-stop current would keep the zero's 1.5 A: not built.
+
+### 2026-12-08 (t) — the e-stop termination stopped the walking; resumed without it: `2026-12-08_21-15-36` checkpoint 3000 stands still with the hip-pitch error that trips 16-21-21 (sim)
+- **Run `2026-12-08_19-13-15` (log (s)) done 20:57.** Up to iteration 1500 (termination
+  not on yet) it trained like log (q) (reward 43–44, episodes ~960 steps). From 1500:
+  ~2/3 of the episodes ended at 5.4 rad/s, reward 16–22, episodes 500–660 steps, to the
+  end.
+- **Its checkpoint 3999** (`eval_dodo.py`, nominal): stands and steps in place but does
+  not walk: 0.00 / 0.01 m/s at 0.3 / 0.5, −0.01 at 0.2 sideways, −0.06 at −0.2 back,
+  turn 0.17 at 0.6; peaks ≤ 2.5 rad/s. With DR + latency (64 robots, 35 s): no falls,
+  1 env-step over 5.4. Not usable for walking.
+- **Why:** the end-of-training env replayed (curricula at their last stage, noise,
+  pushes; 512 robots, 20 s): with actions sampled as PPO does (action std ~0.4), 534 of
+  862 episodes end at the e-stop; with the mean actions (what the robot runs), 5 of
+  ~515. Pushes cause none (mean actions with pushes, with and without the DR). The
+  termination punished exploration noise; the policy learned to barely move.
+- **Its checkpoint 1400** (the last before the termination; `stand`, the wider
+  calibration DR): walks nominally (0.27 / 0.40 at 0.3 / 0.5, 0.53 at 0.7, −0.18 back,
+  0.09 sideways, turn 0.25), peaks ≤ 4.9 rad/s, no falls; with DR + latency: 58 falls
+  in 64 robots × 35 s (its knees/ankles still trained at 7.5 Nm, not the drives'
+  4.9/5.5). Not finished.
+- **So:** unitree_rl_mjlab `6a0c12f` (branch `dodo`, local, not pushed): no termination;
+  the soft penalty above 4.5 rad/s stays (it kept the 16-21-21 policy ≤ 4.5 rad/s);
+  README. Resumed from `2026-12-08_19-13-15/model_1400.pt` (the config up to there is
+  the same; mjlab restores the curricula's step counter, 33624) for the other 2600
+  iterations: run `2026-12-08_21-15-36`, log
+  `logs/train_dodo_flat_20261208_211531_from1400.log`, started 21:15, ~66 min.
+- **Done 22:29.** Training ends like log (q)'s run (iteration 3999: reward 42.9 vs
+  44.8, episodes 956 vs 957 steps); velocity tracking a little looser (error 0.66 vs
+  0.52), the price of the wider calibration DR.
+- **Checkpoint choice** (training DR ±0.08 / ±4°, latency, start at rest in `stand`,
+  the default schedule; scratch `eval_ranges_new.py`, the same 256 robots per seed):
+  falls on seeds 7 + 11: 2700: 1 + 4, 2900: 3 + 1, **3000: 0 + 1**, 3800: 5 + 1,
+  3999: 11 + 2 (3100–3300 on seed 7: 2–9). Over 5.4 rad/s somewhere in the 35 s: ~10 %
+  of the robots for every checkpoint, mostly standing up from rest and stopping from
+  stepping (brief: one swing of a rebalancing step). **Exported: checkpoint 3000**
+  (ONNX vs torch 7.6e-06) to `policies/dodo_velocity/2026-12-08_21-15-36`.
+- **Training sim, nominal:** stands (tilt 2.6°), steps in place 3.3 steps/s, walks
+  0.25 / 0.35 at 0.3 / 0.5 (16-21-21: 0.33 / 0.52), 0.11 sideways, −0.16 back, turns
+  0.23 at 0.6; no falls; joints ≤ 4.1 rad/s. With the training DR + latency (64
+  robots, the default random start): no falls, 7 robots over 5.4 rad/s; 16-21-21 under
+  the same wide DR (its own code, `f1d95f4`, ranges widened): 18 falls (11 standing),
+  34 robots; under its own narrow DR: no falls, 6 robots.
+- **Through the stack** (`tools/sim2sim.py --pose stand`, private ports, full gait
+  schedule): no falls, nothing trips, 0 overruns; 0.25 / 0.35, sideways 0.11, back
+  −0.16, turn 0.23; joints ≤ 3.9 rad/s, hip torque ≤ 5.9 Nm (knees at their 4.9 Nm
+  limit when stepping, as before). Standing: tilt 2.4°. README step 8's stepping run
+  (`0:0,0,0; 5:0,0,0.15; 25:0,0,0`, rehearsed): OK, 3.4 steps/s, joints ≤ 3.1 rad/s,
+  but it drifts left ~0.07 m/s while stepping in place (~1.4 m in 20 s; noted there).
+- **The log (r) fault cases** (`faulty_sim_service`, `--pose stand`, 0.5 s takeover):
+  standing 10 s, all 12 that reach the policy OK and nearly motionless (joints ≤ 0.15
+  rad/s, tilt ≤ 5.8°): hip pitch −0.05 (16-21-21: onto its toes, tilt 15–17°, a catch
+  step at 5.0–5.4 rad/s: the robot's e-stop; the sim has none, so it recovers there; re-run
+  12-09: 5.05), ±0.05, −0.08, knees −0.05,
+  ankles +0.05, COM ±2 cm, toes 2 cm shorter, IMU ±3.3°, the bundle. The heavy bundle
+  (backlash 4°, compliance K 50, ...) falls in the PD hold before the policy, as with
+  every policy. Full gait schedule 35 s, 7 cases (nominal, hip pitch ±0.05 / −0.08,
+  COM +2 cm, IMU +3.3°, the bundle): all OK, joints ≤ 4.2 rad/s. Run 19-13-15's
+  checkpoint 3999 (stands, doesn't walk) passes the same standing cases.
+- Tests: 344 passed, 2 skipped, 1 xfailed with it as the latest run (the `home`
+  xfail no longer applies: its default pose is `stand`). README step 8 runs it;
+  policies/README row; status row. The export is uncommitted.
+- **Next (user):** Bring-up step 8 with it (same start: homing, `--pose stand`, 0.5 s
+  takeover; a new `--record` name each run). unitree_rl_mjlab `bab0d6a`, `6a0c12f`
+  are local, not pushed.
+
+### 2026-12-08 (s) — `Dodo-Flat` retrained around `stand`, wider calibration DR, the e-stop as a termination: done, see log (t)
+- **User:** do a thorough diagnosis; retrain if something in the policies is the cause.
+  The cause is in them (log (r)), so: unitree_rl_mjlab `bab0d6a` (branch `dodo`, local,
+  not pushed): default pose `stand` (scene.xml key: action offset, observation
+  reference, spawn), encoder bias ±0.08 rad (was ±0.03), IMU tilt ±4° (was ±2°), and a
+  `joint_speed_estop` termination at 5.4 rad/s (from iteration 1500, not in an
+  episode's first 0.5 s; −200 like any termination). Everything else as log (j).
+  Checked first (256 envs): spawn in `stand`, zero actions hold it with no DR (0 falls,
+  0 e-stop terminations, z 0.358); with DR the PD alone falls often (it doesn't balance).
+- Started 19:13: run `2026-12-08_19-13-15`, log `logs/train_dodo_flat_20261208_191310.log`,
+  ~1.5 s/it, ~1 h 50 min. Then export, the checks of log (q), and the sim cases of log
+  (r) that broke the 12-08 policy.
+- Here, ready for it: `test_mjlab_policy` takes a `stand` default pose (the keyframe the
+  contract's default pose matches; `stand` required for runs from 2026-12-08_19 on; the
+  `home`-unholdable xfail only for a `home` default; the blend test starts from the
+  other keyframe).
+
+### 2026-12-08 (r) — both robot runs of the 12-08 policy fell within ~1 s: diagnosis
+- **User:** after homing, `run_policy --pose stand` (log (q)): both runs fell "really
+  quickly"; recordings `run_1208_stand.npz` (0.96 s), `run_1208_step.npz` (1.14 s; falls
+  before its step-in-place segment). `run2.npz` is NOT log (e)'s 25.6 s recording any
+  more: the third run (log (f), 12-07 policy, by-eye zeros) re-used the name; 1.24 s.
+- **All three falls are the same:** handed over in `stand` (joints within 0.02 rad of
+  the keyframe, body level, observation ages ≤ 2 ms), the policy immediately drives a
+  large posture change (thighs −0.3 rad, knees +0.3 rad), pitching the body forward to
+  11–14° within ~0.6 s; at its end the forward pitch is stopped abruptly and reverses,
+  roll/yaw rates spike (±1–2 rad/s), the knees diverge (one at its 5 Nm limit), the
+  robot falls; the recordings end in the over-speed e-stop (motor_service only logs to
+  its terminal; ZmqEnv raises on it).
+- **Sim (same policy, same start, same recorder):** the first 0.5 s match the robot
+  within 0.02 rad and nearly identical actions — the transition is the policy's own
+  answer to `stand`, which it never met in training (trained around `home`, ±0.03 rad).
+  In sim it decelerates smoothly at ~12° and stands. On the robot the body also yaws
+  (+0.25 rad/s) during it (the feet pivot) and from IMU pitch + leg angles the feet
+  were 4–8° toe-down at 0.6 s (sim: 2–4°): the robot rocked onto its toes.
+- **What makes the sim fall like the robot** (sim2sim --pose stand, 10 s, private ports;
+  faulty_sim_service): of 22 single differences only a 0.05 rad hip-pitch zero error
+  fails — tip, jolt, a catch step at 5.43 rad/s: the e-stop on the robot; the COM 2 cm
+  forward or the feet 2 cm shorter at the toe nearly (joint activity ×2.4, tilt 15–16°).
+  Friction (floor 0.3, hips 1 Nm, knees/ankles 0.3 Nm), backlash ≤ 4°, compliance
+  K ≥ 50, IMU +3°, knee/ankle zeros ±0.05: survived. A slower takeover (2 s) is no fix
+  (rescues one case, breaks two). The 12-07 policy (stance ~8° instead of ~10°)
+  survives all of those in sim but fell on the robot too.
+- **Calibration** (static, t = 0, flat feet: IMU pitch vs −(thigh + knee + ankle)):
+  homed zeros −0.8…+0.8°, by-eye zeros of the 3rd run +3.4…+4.3°. Either the by-eye
+  zeros were ~4° off, or the IMU reads ~3.3° nose-down (phone checks) and the homed
+  knee/ankle zeros are ~−0.05 rad off in sum: unresolved; the hips (Damiao) are still
+  by eye. Either way ~0.05 rad — what breaks the policy in sim.
+- **Cause, in the policies:** a `home`-trained policy started from `stand` (out of
+  distribution) makes a fast, large posture change that is marginal even in sim; the
+  robot's ~0.05 rad / few-degree / few-cm model errors tip it onto its toes; its catch
+  step goes over motor_service's 5.4 rad/s e-stop, which training only penalized
+  softly (above 4.5); and the DR (encoder bias ±0.03, IMU ±2°) is narrower than the
+  calibration's uncertainty. → retrain, log (s). Hardware side unchanged.
+
+### 2026-12-08 (q) — the retrain of log (j) is done: `2026-12-08_16-21-21` walks in sim, stands with symmetric hips
+- **Done 18:08 (1 h 46 min), checkpoint 3999** exported to `policies/dodo_velocity/2026-12-08_16-21-21`
+  (ONNX = actor; contract `joint_armature` 0.028 at the hips, dodo_assets `814c0b4`).
+  Training ends as the 12-07 run did (last 200 iterations: mean reward 46.6 vs 46.7,
+  episode 970 vs 977 steps, linear/angular tracking reward 0.46/0.75 vs 0.48/0.76).
+- **Training sim** (`eval_dodo.py`, nominal; both policies on today's model): stands
+  (~11° forward), steps in place 3.3 steps/s, walks 0.33 / 0.52 at 0.3 / 0.5, 0.11
+  sideways (12-07: 0.15), −0.19 back, turns 0.22 at 0.6 (~1/3, as before); no falls;
+  joint peaks ≤ 4.5 rad/s (a hip roll, stepping in place; 12-07 ≤ 5.0, at its start).
+- **Through the stack** (`tools/sim2sim.py --pose stand`, floor, full schedule, private
+  ports, the measured-hip scene; the 12-07 policy on the same scene in brackets): no
+  falls, nothing trips; 0.30 / 0.47 (0.31 / 0.50), sideways 0.10 (0.15), back −0.15
+  (−0.21), turn 0.23 (0.22); peak joint speed 3.8 (3.5) rad/s, hip torque ≤ 9.2 (7.1)
+  Nm; mean joint speed walking 0.55 (0.41) rad/s: its hips work more (0.55–0.64 vs
+  0.33–0.48). Standing 15 s: still (mean |vel| 0.016, both), max tilt 12.7° (9.2°).
+- **Stance** (last 5 s of 15 s standing, sim): hip roll +0.19 / −0.20 (symmetric, legs
+  splayed ~11°; inside the homed stops minus 0.1 rad), hip pitch 0.52 / 0.51, knees
+  −1.00 / −1.16 and ankles 0.30 / 0.48 (uneven by 0.17), body pitch 9.7°, roll 1.5°. The
+  12-07 policy: hip roll +0.03 / −0.17 (lopsided, cf. the robot's left tilt in log (e)),
+  hip pitch 0.63 / 0.48, pitch 7.6°.
+- Tests: 343 passed with it as the latest run (its model matches the scene exactly, no
+  allowance; the start from `stand` and the sim2sim checks pass). README Bring-up step 8
+  runs it now; policies/README row; status row. The export is uncommitted.
+- **Next (user):** on the robot, Bring-up step 8 with this policy (after homing; same
+  start: `--pose stand`, 0.5 s takeover; `--record`). Open: the uneven knees/ankles, the
+  ~10° forward pitch.
 
 ### 2026-12-08 (p) — homing committed on `main` (user)
 - **User:** tested the full procedure (`odrive_calibrate` → `home` → stand): much better
@@ -720,7 +900,7 @@ behind the CAD's (log 2026-12-04).
 - **Not done:** a range check touching both stops (would re-measure the far stop each
   run and catch a false stall); nothing run on the robot.
 
-### 2026-12-08 (j) — `Dodo-Flat` retrain with the measured hips: RUNNING
+### 2026-12-08 (j) — `Dodo-Flat` retrain with the measured hips: started (results: log (q))
 - **User:** start the retrain. Only the hips' values change against the 12-07 run:
   armature 0.028 / damping 0.22 (dodo_assets `814c0b4`) and the narrower DR of log (i).
   Same everything else: unitree_rl_mjlab branch `dodo` (`f1d95f4`), 2048 envs, 4000

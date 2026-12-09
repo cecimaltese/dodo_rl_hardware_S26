@@ -6,7 +6,8 @@ run through the deploy stack.
 What makes a trained policy transferable here is that three things agree:
 
   * the CONTRACT (policy.onnx metadata -> rl_env.PolicyContract): joint names and
-    order, default pose = dodo_assets' `home`, gains = fleet_config's, effort limits =
+    order, default pose = a dodo_assets keyframe (`home` until 2026-12-08, `stand`
+    since: the robot's PD-held start), gains = fleet_config's, effort limits =
     the drives' (fleet_config.DRIVE_TORQUE_LIMIT_NM), 50 Hz, an observation layout the
     runtime can build without base_lin_vel;
   * the MODEL: the training model (params/model_summary.json, written at export) is
@@ -76,7 +77,23 @@ STALE_REASON = ("vendored policy trained on the CAD model (4.72 kg, COM 64 mm fo
                 "robot's); dodo_assets now has the measured one: retrain (HANDOFF 2026-12-04)")
 # Trained on the measured model, around `home` (2026-12-07: retrained with only the model
 # data changed, the user's call): `home` can't be held under PD on the floor there.
-HOME_UNHOLDABLE = bool(RUNS) and not CAD_TRAINED
+def _default_pose_name():
+    """Which dodo_assets keyframe the latest run's default pose is: 'stand', 'home', or
+    None (neither)."""
+    if not RUNS:
+        return None
+    c = PolicyContract.from_onnx(str(RUNS[-1]))
+    for name in ("stand", "home"):
+        pose = assets.scene_pose(name)
+        if all(abs(q - pose[j]) < 2e-3 for j, q in zip(c.joint_order, c.default_pos)):
+            return name
+    return None
+
+
+DEFAULT_POSE = _default_pose_name()
+# Runs from then on are trained around `stand` (HANDOFF log 2026-12-08 (r)).
+STAND_DEFAULT_SINCE = "2026-12-08_19"
+HOME_UNHOLDABLE = bool(RUNS) and not CAD_TRAINED and DEFAULT_POSE == "home"
 HOME_REASON = ("on dodo_assets' measured model `home`, the policy's default pose, tips over "
                "backwards under PD on the floor (COM 28 mm behind the heels), so the "
                "dodo_startup-style start (ramp to `home`, hold) falls before the policy acts. "
@@ -196,11 +213,11 @@ def _diff(a, b, path="") -> list:
 
 # ---------------------------------------------------------------------------------
 class TestContract:
-    def test_joints_and_default_pose_are_home(self, contract):
+    def test_joints_and_default_pose_are_a_scene_keyframe(self, contract):
         assert set(contract.joint_order) == set(ipc.JOINT_ORDER)
-        home = assets.scene_pose("home")
-        for j, q in zip(contract.joint_order, contract.default_pos):
-            assert q == pytest.approx(home[j], abs=1e-3), j   # metadata: 3 decimals
+        assert DEFAULT_POSE in ("home", "stand"), contract.default_pos  # 3 decimals
+        if latest().parent.parent.name >= STAND_DEFAULT_SINCE:
+            assert DEFAULT_POSE == "stand"
 
     def test_gains_are_fleet_configs(self, contract):
         for j, kp, kd in zip(contract.joint_order, contract.stiffness, contract.damping):
@@ -417,10 +434,10 @@ def _record_commands(env) -> list:
 
 
 class TestStartFromAPose:
-    """run_policy --pose / --takeover (ZmqEnv start_pose / takeover_s): on the measured
-    model the policy's default pose `home` tips over under PD, so on the robot it
-    starts from `stand`, and its first targets are blended in from the held ones
-    (HANDOFF log 2026-12-08)."""
+    """run_policy --pose / --takeover (ZmqEnv start_pose / takeover_s): the robot starts
+    from `stand`, the policy's first targets blended in from the held ones (HANDOFF
+    log 2026-12-08). A `home`-trained policy needs it (`home` tips over under PD on the
+    measured model); for a `stand`-trained one the held pose is its default."""
 
     def test_the_blend(self):
         from zmq_env import takeover_targets
@@ -435,7 +452,9 @@ class TestStartFromAPose:
 
     def test_it_ramps_to_the_pose_and_blends_the_policy_in(self, contract, scene_service):
         from zmq_env import ZmqEnv, takeover_targets
-        stand = assets.scene_pose("stand")
+        # A start pose other than the policy's default, so that there is something to
+        # blend (only the commands are checked).
+        stand = assets.scene_pose("home" if DEFAULT_POSE == "stand" else "stand")
         env = ZmqEnv(obs_cfg=contract, control_dt=contract.step_dt, startup_ramp_s=0.2,
                      start_pose=stand, takeover_s=0.1, disable_on_close=False)
         sent = _record_commands(env)
@@ -445,7 +464,7 @@ class TestStartFromAPose:
             stand_wire = np.array([stand[j] for j in ipc.JOINT_ORDER])
             assert sent and sent[-1] == pytest.approx(stand_wire, abs=1e-6)
             n0 = len(sent)
-            for _ in range(7):        # zero action: the policy's target is `home`
+            for _ in range(7):        # zero action: the policy's target is its default
                 env.step(np.zeros(env.action_dim, dtype=np.float32))
         finally:
             env.close()
@@ -486,7 +505,7 @@ class TestStartFromAPose:
         assert list(r["policy_joints"]) == list(contract.joint_order)
         assert (r["imu_age"] < 0.1).all() and (r["states_age"] < 0.1).all()
         assert np.diff(r["t"]).mean() == pytest.approx(contract.step_dt, rel=0.2)
-        # The observed joint positions are the recorded wire positions minus `home`.
+        # The observed joint positions are the recorded wire positions minus the default.
         k = [t for t, _ in contract.obs_terms].index("joint_pos")
         start = sum(n for _, n in contract.obs_terms[:k])
         idx = [ipc.JOINT_INDEX[j] for j in contract.joint_order]
