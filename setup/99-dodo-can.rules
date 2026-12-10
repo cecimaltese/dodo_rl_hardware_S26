@@ -3,13 +3,20 @@
 #
 # can0/can1 are enumeration order, not identity: plugging the adapters in another order
 # silently swaps the Damiao and ODrive buses. These rules name each adapter by its USB
-# serial — the names fleet_config.py uses — and bring its bus up at 1 Mbit/s. Bringing
-# a bus up sends nothing, and motor_service never auto-enables a motor.
+# serial — the names fleet_config.py uses — and bring its bus up at 1 Mbit/s with a
+# 1000-frame transmit queue. Bringing a bus up sends nothing, and motor_service never
+# auto-enables a motor.
+#
+# The queue: a plugged-in adapter gets the kernel's default of 10 frames, and
+# `enable` sends ~24 at once: "No buffer space available" (ENOBUFS) halfway
+# (2026-12-10, after a USB replug had dropped a txqueuelen set by hand).
+# motor_service warns at startup and refuses `enable` below 100.
 #
 # Install (README "Machine setup"):
 #   sudo cp setup/99-dodo-can.rules /etc/udev/rules.d/ && sudo udevadm control --reload
 #   then replug both adapters (or reboot)
-# Check:  ip -details link show can_dm     # UP, bitrate 1000000; same for can_od
+# Check:  ip -details link show can_dm     # UP, bitrate 1000000, qlen 1000; same
+#         for can_od
 #
 # Which serial is which bus is a WIRING fact. Check after any rewiring: the ODrives
 # stream cyclic frames on can_od (`candump can_od`); the Damiaos stay silent until
@@ -21,7 +28,7 @@
 # "99-" so it runs after systemd's 80-net-setup-link.rules and its NAME wins.
 
 # Damiao hips (roll + pitch)
-SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", ATTRS{serial}=="0027002F4858530731303438", NAME="can_dm", RUN+="/usr/sbin/ip link set can_dm up type can bitrate 1000000"
+SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", ATTRS{serial}=="0027002F4858530731303438", NAME="can_dm", RUN+="/usr/sbin/ip link set can_dm txqueuelen 1000 up type can bitrate 1000000"
 
 # ODrive knees + ankles
-SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", ATTRS{serial}=="003800224858530731303438", NAME="can_od", RUN+="/usr/sbin/ip link set can_od up type can bitrate 1000000"
+SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", ATTRS{serial}=="003800224858530731303438", NAME="can_od", RUN+="/usr/sbin/ip link set can_od txqueuelen 1000 up type can bitrate 1000000"

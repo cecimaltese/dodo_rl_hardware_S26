@@ -56,7 +56,9 @@ Joint calibration per session, two ways (the Damiaos keep their measured zeros):
     current capped (fleet_config.HOMING_*), so the push can't exceed ~1 Nm whatever
     the setpoint, and takes its zero from there (the stop reads its measured angle);
     then into its other stop, the range checked, both stops becoming this session's
-    limits; then parks the legs straight and limp. Both legs at once (feet, then
+    limits; then parks the legs straight and limp (a joint short of `straight` is
+    reported and left uncalibrated; one moving away from it, a broken commutation,
+    aborts). Both legs at once (feet, then
     knees; fleet_config.HOMING_PARALLEL), or one joint at a time (parallel=false).
     Until the stops' angles are re-measured (fleet_config.HOMING_SETS_ZERO) it only
     measures them in the frame `calibrate` gave (zero=false). See _Homing.
@@ -131,7 +133,7 @@ from fleet_config import (DM_JOINTS, OD_JOINTS, DM_CHANNEL, OD_CHANNEL, BUSTYPE,
                           STOP_MARGIN_RAD, HOMING_STOPS, HOMING_AFTER,
                           HOMING_CURRENT_A, HOMING_SPEED_RAD_S, HOMING_PARK_POSE,
                           HOMING_SETS_ZERO, HOMING_FAR_STOPS, HOMING_PARALLEL,
-                          HOMING_RANGE_TOL_BY_JOINT)
+                          HOMING_RANGE_TOL_BY_JOINT, HOMING_PARK_CURRENT_A_BY_JOINT)
 
 log = logging.getLogger("motor_service")
 
@@ -162,6 +164,36 @@ ESTOP_RUNAWAY_FACTOR = 2.0
 ESTOP_DAMP_SLOW_S = 0.5
 ESTOP_DAMP_GAINS_EVERY_S = 0.1  # the ODrives' damping gains re-sent this often: a lost
                                 # frame would leave a drive holding its last target
+# The kernel's CAN transmit queue, per interface [frames]: `enable` sends ~24 frames to
+# the ODrives at once, more than the 10 a freshly plugged adapter comes back with
+# (2026-12-10: ENOBUFS mid-enable after a USB replug). setup/99-dodo-can.rules sets
+# 1000 at plug-in; below this the service warns at startup and refuses `enable`.
+MIN_TX_QUEUE = 100
+
+
+def _send_retrying(send, what: str, tries: int = 25, wait_s: float = 0.002) -> bool:
+    """send() until it goes out, at most `tries` times `wait_s` apart (a full transmit
+    queue drains in ~1 ms per 8 frames; a dead bus never does). False, logged, if it
+    never went out."""
+    for _ in range(tries):
+        try:
+            send()
+            return True
+        except Exception as e:
+            err = e
+            time.sleep(wait_s)
+    log.error("%s failed %d times: %s", what, tries, err)
+    return False
+
+
+def tx_queue_len(channel: str) -> Optional[int]:
+    """A SocketCAN interface's transmit queue length [frames], from sysfs; None if no
+    such interface exists (python-can's virtual bus in the tests)."""
+    try:
+        with open(f"/sys/class/net/{channel}/tx_queue_len") as f:
+            return int(f.read())
+    except (OSError, ValueError):
+        return None
 
 # --- Homing (ctl `home`; which stops, how hard, how fast: fleet_config.HOMING_*) ----
 HOMING_STALL_LAG_RAD = 0.05    # the setpoint this far ahead of the joint (its PD then
@@ -176,7 +208,10 @@ HOMING_BACKOFF_S = 0.5         # off the stop by STOP_MARGIN_RAD (to the band's 
 # After a move the next step builds on (off a stop; the foot back to tucked): the joint
 # within this of its setpoint, at most this long after the move, else it is stuck (the
 # left knee at its fold, 2026-12-09). Unchecked, a joint stuck at a stop read as its
-# OTHER stop at once: its setpoint was already ahead of it.
+# OTHER stop at once: its setpoint was already ahead of it. The park uses the same rule
+# (after HOMING_SETTLE_S), but a joint that doesn't get there is reported and left
+# uncalibrated instead of aborting the run (the left knee short of `straight`,
+# 2026-12-09/10: its commutation broke; HANDOFF log 2026-12-10 (b)).
 HOMING_REACH_TOL_RAD = 0.05
 HOMING_REACH_S = 1.0
 HOMING_PARK_SPEED_RAD_S = 1.0  # the leg to HOMING_PARK_POSE: at most this fast (peak)
@@ -386,7 +421,11 @@ class _Homing:
          knee folds and swings back).
     After a leg's last joint (parallel: after the last stage, all legs together), the
     leg moves to HOMING_PARK_POSE, goes limp, and its drives get their saved limits
-    back; only then do its joints count as calibrated,
+    back. A joint not within HOMING_REACH_TOL_RAD of the pose after HOMING_SETTLE_S is
+    pushed on (still capped) up to HOMING_REACH_S more; if it still isn't there, it is
+    reported (results park_reached False, a warning) and NOT trusted: caught, or its
+    commutation broken. One moving away from the pose aborts. Only then do its joints
+    count as calibrated,
     with the stops this run found as the session's limits (band and over-travel check;
     with far=False the far one stays joint_calib.py's). On any abort or cancel: every
     drive it holds goes limp, the limits go back, and the joints of a leg not yet
@@ -419,6 +458,14 @@ class _Homing:
     def cap_nm(self, name: str) -> float:
         """The most this run's current cap lets the joint push [joint Nm]."""
         return self.current_a * ODRIVE_TORQUE_CONSTANT * real2sim.gear_ratio(name)
+
+    def park_current_a(self, name: str) -> float:
+        """The joint's current cap in the park: fleet_config.HOMING_PARK_CURRENT_A_BY_JOINT
+        where that is higher than the run's."""
+        return max(self.current_a, HOMING_PARK_CURRENT_A_BY_JOINT.get(name, 0.0))
+
+    def park_cap_nm(self, name: str) -> float:
+        return self.park_current_a(name) * ODRIVE_TORQUE_CONSTANT * real2sim.gear_ratio(name)
 
     def report(self) -> dict:
         """`phases`: each joint it is moving now -> its phase; `phase`: those as one
@@ -576,8 +623,10 @@ class _Homing:
                     f"{self.cap_nm(a.name):.2f} Nm (caught on something, or binding there)")
             yield
 
-    def _move(self, paths: Dict[str, Tuple[float, float]], duration: float):
-        """Smoothstep each joint's setpoint from raw r0 to raw r1 over `duration`."""
+    def _move(self, paths: Dict[str, Tuple[float, float]], duration: float,
+              check=None):
+        """Smoothstep each joint's setpoint from raw r0 to raw r1 over `duration`;
+        `check()` every tick, if given (it raises _HomingAbort to stop)."""
         t0 = time.monotonic()
         while True:
             s = min(1.0, (time.monotonic() - t0) / duration)
@@ -586,6 +635,8 @@ class _Homing:
                 sp = r0 + k * (r1 - r0)
                 self.svc.adapters[n].joint.send_position(sp)
                 self._closed[n] = sp
+            if check is not None:
+                check()
             if s >= 1.0:
                 return
             yield
@@ -764,22 +815,90 @@ class _Homing:
 
     def _park(self, names: List[str]):
         """These joints (a leg, or all legs) to HOMING_PARK_POSE (their final frames),
-        then limp, limits back."""
+        then limp, limits back. Where each one got to is in its results (park_rad,
+        park_off_rad, park_reached). One moving AWAY from the pose while pushed toward
+        it aborts the run: its commutation is off (lost encoder counts; the left knee,
+        2026-12-10). One that doesn't get there is pushed on up to HOMING_REACH_S; still
+        short, it is NOT trusted (left uncalibrated): caught on the way, or its
+        commutation off by about a quarter turn, which look the same."""
         pose = real2sim.resolve_pose(
             {n: REFERENCE_POSES[HOMING_PARK_POSE][n] for n in names},
             {n: self.svc.adapters[n].stops for n in names})
         for n in names:
             self.phases[n] = f"to the {HOMING_PARK_POSE} pose"
+
+        def off_pose() -> Dict[str, float]:       # each joint's reading - the pose [rad]
+            return {n: self._final[n].to_sim(self._state(self.svc.adapters[n])
+                                             ["pos_native"]) - pose[n] for n in names}
+
+        closest = {n: abs(off) for n, off in off_pose().items()}
+
+        def check_way() -> None:                  # every tick of the park
+            for n, off in off_pose().items():
+                closest[n] = min(closest[n], abs(off))
+                if abs(off) - closest[n] > HOMING_WRONG_WAY_RAD:
+                    raise _HomingAbort(
+                        f"{n} moved {abs(off) - closest[n]:.2f} rad AWAY from "
+                        f"`{HOMING_PARK_POSE}` while pushed toward it (now at "
+                        f"{pose[n] + off:+.3f} rad): its drive's commutation is off "
+                        f"(lost encoder counts?). Don't enable it: odrive_calibrate, "
+                        f"then home again")
+
+        def late_ones() -> List[str]:
+            return [n for n, off in off_pose().items() if abs(off) > HOMING_REACH_TOL_RAD]
+
+        def hold(seconds: float):
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < seconds:
+                check_way()
+                yield
+
+        for n in names:            # a higher park current: now, after its stops (the
+            amps = self.park_current_a(n)                       # zero stays as pushed)
+            if amps > self.current_a:
+                j = self.svc.adapters[n].joint
+                j.set_limits(j.cfg.vel_limit, amps)             # back after the park
         paths, dist = {}, 0.0
         for n in names:
             cal = self._final[n]
             paths[n] = (self._closed[n], cal.to_raw(pose[n]))
             dist = max(dist, abs(paths[n][1] - paths[n][0]) * cal.scale)
         yield from self._move(paths, max(HOMING_MIN_PARK_S,
-                                         1.5 * dist / HOMING_PARK_SPEED_RAD_S))
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < HOMING_SETTLE_S:
-            yield
+                                         1.5 * dist / HOMING_PARK_SPEED_RAD_S), check_way)
+        # Held there HOMING_SETTLE_S. A joint not there by then is pushed on (still at
+        # the cap) until it is, at most HOMING_REACH_S more; there, it settles like the
+        # others did.
+        yield from hold(HOMING_SETTLE_S)
+        late = late_ones()
+        if late:
+            t1 = time.monotonic()
+            while late and time.monotonic() - t1 < HOMING_REACH_S:
+                for n in names:
+                    self.phases[n] = (f"short of the {HOMING_PARK_POSE} pose, pushing"
+                                      if n in late else f"to the {HOMING_PARK_POSE} pose")
+                check_way()
+                yield
+                late = late_ones()
+            if not late:
+                for n in names:
+                    self.phases[n] = f"to the {HOMING_PARK_POSE} pose"
+                yield from hold(HOMING_SETTLE_S)
+        for n, off in off_pose().items():
+            res = self.results[n]
+            res.update(park_rad=round(pose[n] + off, 4), park_off_rad=round(off, 4),
+                       park_reached=abs(off) <= HOMING_REACH_TOL_RAD)
+            if not res["park_reached"]:
+                push = abs(self._state(self.svc.adapters[n])["torque"])
+                res["park_push_nm"] = round(push, 2)
+                res["park_cap_nm"] = round(self.park_cap_nm(n), 2)
+                log.warning("homing: %s didn't reach `%s`: stopped at %+.3f rad (%+.3f "
+                            "off), pushing %.2f Nm (cap %.2f), %.1f s after the move. "
+                            "Caught on the way, or its commutation is off (lost encoder "
+                            "counts; HANDOFF log 2026-12-10 (b)): the two look alike. NOT "
+                            "trusted: left uncalibrated, `enable` refuses it. "
+                            "odrive_calibrate, then home again", n, HOMING_PARK_POSE,
+                            pose[n] + off, off, push, self.park_cap_nm(n),
+                            HOMING_SETTLE_S + HOMING_REACH_S)
         for n in names:
             self.svc.adapters[n].joint.disable()    # limp, hanging
             self._confirmed.discard(n)
@@ -791,15 +910,19 @@ class _Homing:
             yield
         for n in names:
             a = self.svc.adapters[n]
+            trusted = self.results[n]["park_reached"]
             self._closed.pop(n, None)
             a.joint.restore_limits()
             self._capped.discard(n)
-            a.cal, a.calibrated = self._final[n], True
-            a.set_stops(self._stops.get(n))       # the session's limits
+            a.cal, a.calibrated = self._final[n], trusted
+            a.set_stops(self._stops.get(n) if trusted else None)   # the session's limits
             self._pending.discard(n)
-            self.results[n]["calibrated"] = True
+            self.results[n]["calibrated"] = trusted
             self.phases.pop(n, None)
-        log.info("homing: %s parked at `%s` and limp", names, HOMING_PARK_POSE)
+        short = [n for n in names if not self.results[n]["park_reached"]]
+        log.info("homing: %s parked at `%s` and limp%s", names, HOMING_PARK_POSE,
+                 f" ({', '.join(short)} short of it: NOT trusted, see above)"
+                 if short else "")
 
 
 class MotorService:
@@ -922,6 +1045,11 @@ class MotorService:
                  "gain scale %.2f. Motors DISABLED — calibrate, then enable.",
                  len(self.dm_joints), dm_channel, len(self.od_joints), od_channel,
                  rate_hz, gain_scale)
+        self._can_channels = sorted({ch for ch, used in ((dm_channel, dm_cfgs),
+                                                         (od_channel, od_cfgs)) if used})
+        problem = self._tx_queue_problem()
+        if problem:
+            log.warning("%s", problem)
         for name, a in self.adapters.items():
             band = (f"[{a.band[0]:+.2f},{a.band[1]:+.2f}] rad" if a.band
                     else "NO MEASURED STOPS (enable refused)")
@@ -951,16 +1079,13 @@ class MotorService:
         time.sleep(0.1)
 
     def _disable_all(self):
+        """Every motor off. A send that fails is retried briefly: right after a full
+        transmit queue (ENOBUFS) the disables would fail too, and it drains in ~1 ms
+        per 8 frames (2026-12-10: an enable failing that way left drives powered)."""
         if self.dm_controller is not None:
-            try:
-                self.dm_controller.disable_all()
-            except Exception as e:
-                log.error("Damiao disable_all failed: %s", e)
+            _send_retrying(self.dm_controller.disable_all, "Damiao disable_all")
         for j in self.od_joints:
-            try:
-                j.disable()
-            except Exception:
-                pass
+            _send_retrying(j.disable, f"{j.cfg.name}: disable")
 
     # ── ctl handlers (called from the main loop via CtlServer.poll_once) ──
     def _ctl_status(self, _args: dict) -> dict:
@@ -1008,6 +1133,19 @@ class MotorService:
             "joints": joints,
         }
 
+    def _tx_queue_problem(self) -> Optional[str]:
+        """Why a CAN interface's transmit queue is too short for `enable` (the warning or
+        refusal text), None if every one is fine or isn't SocketCAN."""
+        short = {ch: n for ch in self._can_channels
+                 if (n := tx_queue_len(ch)) is not None and n < MIN_TX_QUEUE}
+        if not short:
+            return None
+        return (f"CAN transmit queue too short {short} (frames; at least {MIN_TX_QUEUE}): "
+                f"`enable` sends more at once (ENOBUFS, 'No buffer space available'), and "
+                f"a replugged adapter comes back with 10. "
+                + "; ".join(f"sudo ip link set {ch} txqueuelen 1000" for ch in short)
+                + " (setup/99-dodo-can.rules sets it at plug-in, once installed)")
+
     def _ctl_enable(self, _args: dict) -> dict:
         """Bumpless, fail-closed enable.
 
@@ -1031,10 +1169,22 @@ class MotorService:
             return {"enabled": True, "unparking": {}}
         if self._homing_active():
             raise RuntimeError("refusing to enable while homing (status: homing)")
-        not_ready = {n: ("sign/zero not measured (joint_calib.py)" if not a.measured
-                         else "no ctl `calibrate` this session" if not a.calibrated
-                         else "no measured stops (calibrate_joints.py --limits)")
-                     for n, a in self.adapters.items()
+        problem = self._tx_queue_problem()
+        if problem:
+            raise RuntimeError(f"refusing to enable: {problem}")
+        parked_short = {n for n, r in (self._homing.results.items() if self._homing
+                                       else ()) if r.get("park_reached") is False}
+
+        def why_not(n: str, a: _JointAdapter) -> str:
+            if not a.measured:
+                return "sign/zero not measured (joint_calib.py)"
+            if not a.calibrated and n in parked_short:
+                return ("the last `home` left it short of `straight`: not trusted (caught, "
+                        "or lost encoder counts). odrive_calibrate, then home again")
+            if not a.calibrated:
+                return "no ctl `calibrate` this session"
+            return "no measured stops (calibrate_joints.py --limits)"
+        not_ready = {n: why_not(n, a) for n, a in self.adapters.items()
                      if not (a.measured and a.calibrated and a.band)}
         if not_ready:
             raise RuntimeError(f"refusing to enable: {not_ready}")
@@ -1056,6 +1206,27 @@ class MotorService:
                 f"and that odrive_can_setup.py turned on cyclic feedback. "
                 f"Refusing to enable blind.")
 
+        try:
+            return self._energize(states)
+        except Exception as e:
+            # Fail closed: whatever got energized before the error goes limp again
+            # (2026-12-10: a CAN send failing mid-enable left three ODrives in closed
+            # loop, and likely the hips enabled, for 10 s while the service said
+            # "disabled"; HANDOFF log 2026-12-10 (b)).
+            self._disable_all()
+            self._enabled = False
+            for a in self.adapters.values():
+                a.target_rad = None
+            if isinstance(e, RuntimeError):
+                raise
+            raise RuntimeError(f"enable failed: {type(e).__name__}: {e}. Every motor "
+                               f"disabled again (fail closed).") from e
+
+    def _energize(self, states: Dict[str, dict]) -> dict:
+        """`enable`'s steps 1-3, its checks passed: the gains and limits in, the ODrives'
+        setpoints preset, the fleet enabled, the Damiaos probed, each joint held where
+        it is (or unparked). Raises on any failure; _ctl_enable then disables every
+        motor again."""
         # ODrive: preset the setpoint at the measured position BEFORE closing the
         # loop. Joint-level send (unclamped) on purpose: at the boot pose the leg
         # sits outside the safety band, and holding it exactly where it is beats
@@ -1259,6 +1430,11 @@ class MotorService:
         current = float(args.get("current", HOMING_CURRENT_A))
         if not 0.0 < current <= HOMING_MAX_CURRENT_A:
             raise RuntimeError(f"current {current} A: must be in (0, {HOMING_MAX_CURRENT_A}]")
+        too_high = {n: amps for n, amps in HOMING_PARK_CURRENT_A_BY_JOINT.items()
+                    if not 0.0 < amps <= HOMING_MAX_CURRENT_A}
+        if too_high:
+            raise RuntimeError(f"fleet_config.HOMING_PARK_CURRENT_A_BY_JOINT {too_high}: "
+                               f"each must be in (0, {HOMING_MAX_CURRENT_A}] A")
         speed = float(args.get("speed", HOMING_SPEED_RAD_S))
         if not 0.0 < speed <= HOMING_MAX_SPEED_RAD_S:
             raise RuntimeError(f"speed {speed} rad/s: must be in (0, {HOMING_MAX_SPEED_RAD_S}]")
@@ -1311,19 +1487,24 @@ class MotorService:
                 raise RuntimeError(f"refusing home: {n}: {why}")
         self._homing = _Homing(self, names, current, speed, zero, far, parallel)
         push = {n: round(self._homing.cap_nm(n), 2) for n in names}
+        raised = {n: self._homing.park_current_a(n) for n in names
+                  if self._homing.park_current_a(n) > current}
+        park_note = (" (" + ", ".join(f"{n} at {a:.1f} A" for n, a in raised.items()) + ")"
+                     if raised else "")
         log.warning("home %s (%s%s): THE KNEE/ANKLE MOTORS MOVE, %s, into their stops "
                     "at %.2f rad/s, current capped at %.1f A (%s Nm); then the legs to "
-                    "`%s` and limp", names,
+                    "`%s`%s and limp", names,
                     "zeros from the stops" if zero else "measuring, frames kept",
                     ", both stops" if far else "",
                     "both legs at once" if parallel else "one joint at a time",
-                    speed, current, push, HOMING_PARK_POSE)
+                    speed, current, push, HOMING_PARK_POSE, park_note)
         # A leg: ~55 s with both stops (~25 s without) at 0.3 rad/s, ~80 % of it the
         # approaches; side by side, the legs take one leg's time.
         legs = 1 if parallel else len({_leg(n) for n in names})
         est = legs * (55 if far else 25) * (0.2 + 0.8 * 0.3 / speed)
         return {"started": names, "mode": "zero" if zero else "measure", "far": far,
                 "parallel": parallel, "current_a": current, "push_nm": push,
+                "park_current_a": raised,
                 "speed_rad_s": speed, "park_pose": HOMING_PARK_POSE,
                 "note": f"~{max(5, 5 * round(est / 5))} s. Watch status homing; robot on "
                         f"the gantry, legs free. `disable` stops it (the legs go limp)."}

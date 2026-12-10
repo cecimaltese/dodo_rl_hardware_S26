@@ -124,6 +124,7 @@ class FakeFleet:
         self.od_gains = {}      # node -> [pos_gain, vel_gain, vel_integrator_gain]
         self.od_limits = {c.node_id: None for c in OD_JOINTS}     # last Set_Limits (vel, A)
         self.od_limits_log = {c.node_id: [] for c in OD_JOINTS}   # (t, vel, A) each
+        self.od_state_log = []  # (monotonic t, node, state) of every Set_Axis_State
         # Motion (off by default: the drives stay where the test puts them). On, a drive
         # in closed loop follows its Set_Input_Pos (first order, speed-capped) up to its
         # hard stops (raw turns, None = none), and reports the torque its PD would ask,
@@ -135,6 +136,11 @@ class FakeFleet:
         # A raw position the motor can't leave once it got there (a joint stuck at its
         # stop: the left knee at its fold, 2026-12-09); None = none.
         self.od_sticky = {c.node_id: None for c in OD_JOINTS}
+        # A catch along the way: {"raw": turns, "hold_s": s}. The motor can't pass that
+        # raw position (either way) until hold_s after it got there, then it is gone
+        # (the left knee in the park, 2026-12-09: free, then stuck at the cap; HANDOFF
+        # 2026-12-10). inf = for good. None = none.
+        self.od_catch = {c.node_id: None for c in OD_JOINTS}
         self.od_inverted = {c.node_id: False for c in OD_JOINTS}
         self.od_vmax = {c.node_id: 30.0 for c in OD_JOINTS}       # motor turns/s
         self.dm_id = {c.name: c.motor_id for c in DM_JOINTS}
@@ -196,6 +202,7 @@ class FakeFleet:
                     d = bytes(msg.data)
                     if cmd == CMD_SET_AXIS_STATE:
                         want = struct.unpack("<I", d[:4])[0]
+                        self.od_state_log.append((time.monotonic(), node, want))
                         if want == AXIS_STATE_CLOSED_LOOP_CONTROL and not self.od_drive_cal[node]:
                             self.od_state[node], self.od_proc[node] = AXIS_STATE_IDLE, 14
                         elif want in (3, 4):                  # FULL / MOTOR calibration
@@ -269,6 +276,15 @@ class FakeFleet:
             new = min(max(new, self.od_stops[node][0]), self.od_stops[node][1])
         if self.od_sticky[node] is not None and pos == self.od_sticky[node]:
             new = pos                                     # stuck there
+        catch = self.od_catch[node]
+        if catch is not None:
+            hit = catch.get("t_hit")
+            if hit is not None and time.monotonic() - hit >= catch["hold_s"]:
+                self.od_catch[node] = None                # let go
+            elif (pos - catch["raw"]) * (new - catch["raw"]) <= 0:     # at it, or past
+                new = catch["raw"]
+                if hit is None:
+                    catch["t_hit"] = time.monotonic()
         self.od_vel[node], self.od_pos[node] = (new - pos) / dt, new
         amps = self.od_limits[node][1] if self.od_limits[node] else 7.0
         cap = amps * fleet_config.ODRIVE_TORQUE_CONSTANT
@@ -710,6 +726,70 @@ def test_enable_fails_closed_when_an_odrive_refuses_closed_loop(service, fleet):
     assert all(v != AXIS_STATE_CLOSED_LOOP_CONTROL for v in fleet.od_state.values()), \
         "the drives that did close the loop must be disabled again"
     assert not any(fleet.dm_enabled.values())
+
+
+ENOBUFS = "Failed to transmit: No buffer space available [Error Code 105]"
+
+
+def test_enable_fails_closed_when_a_frame_cant_be_sent(service, fleet):
+    """2026-12-10 on the robot: the last ODrive's closed-loop request met a full CAN
+    transmit queue (ENOBUFS). The exception ended `enable`, the service said disabled,
+    and the hips and the three ODrives that had closed the loop stayed powered for
+    10 s. Now any error partway disables every motor again."""
+    svc, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    assert ctl.request("calibrate", pose="straight")["ok"]
+
+    def full_queue():
+        raise can.CanOperationError(ENOBUFS)
+    svc.od_joints[-1].enable = full_queue           # the others close their loops first
+    rep = ctl.request("enable")
+    assert not rep["ok"] and "No buffer space" in rep["error"], rep
+    assert "fail closed" in rep["error"], rep
+    assert not status(ctl)["enabled"]
+    time.sleep(0.1)
+    assert all(v == AXIS_STATE_IDLE for v in fleet.od_state.values()), fleet.od_state
+    assert not any(fleet.dm_enabled.values())
+
+
+def test_a_disable_that_cant_be_sent_is_retried(service, fleet):
+    """Right after ENOBUFS the queue is still full for a millisecond or so, and a
+    disable sent then fails too: retried until it goes out, not dropped."""
+    svc, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    assert ctl.request("calibrate", pose="straight")["ok"]
+    assert ctl.request("enable")["ok"]
+    j = svc.od_joints[0]
+    real, fails = j.disable, [2]
+
+    def flaky():
+        if fails[0]:
+            fails[0] -= 1
+            raise can.CanOperationError(ENOBUFS)
+        real()
+    j.disable = flaky
+    assert ctl.request("disable")["ok"]
+    time.sleep(0.1)
+    assert fails[0] == 0 and fleet.od_state[j.cfg.node_id] == AXIS_STATE_IDLE
+
+
+def test_enable_refuses_a_short_can_transmit_queue(service, fleet, monkeypatch):
+    """A replugged USB-CAN adapter comes back with the kernel's 10-frame queue, too
+    short for enable's burst (2026-12-10): refused, with the command that fixes it,
+    before anything is powered."""
+    _, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    assert ctl.request("calibrate", pose="straight")["ok"]
+    monkeypatch.setattr(ms, "tx_queue_len", lambda channel: 10)
+    rep = ctl.request("enable")
+    assert not rep["ok"] and "refusing to enable" in rep["error"], rep
+    for ch in (fleet.dm_channel, fleet.od_channel):
+        assert f"sudo ip link set {ch} txqueuelen 1000" in rep["error"], rep
+    assert all(v == AXIS_STATE_IDLE for v in fleet.od_state.values())
+    assert not any(fleet.dm_enabled.values())
+    monkeypatch.setattr(ms, "tx_queue_len", lambda channel: 1000)
+    assert ctl.request("enable")["ok"]
+    ctl.request("disable")
 
 
 def test_odrive_calibrate_then_enable(service, fleet):

@@ -268,7 +268,7 @@ def homing_table(h: dict) -> str:
     """The per-joint results of a `home` run (status `homing`), as text: each stop's
     angle in the frame the joint ends in (measure mode: the session's `straight`
     frame, the values to adopt) next to joint_calib.py's, the range between them,
-    and the push against the cap."""
+    and the push against the cap; marked: a joint the park left short of its pose."""
     rows = [f"  {'joint':16s} {'stop':>4s} {'angle':>8s} {'stored':>8s}   {'far':>3s} "
             f"{'angle':>8s} {'stored':>8s}   {'range':>6s} {'stored':>6s}   push/cap Nm"]
     for n, r in h.get("results", {}).items():
@@ -286,6 +286,11 @@ def homing_table(h: dict) -> str:
             prev += (f"   (range {short:.2f} short"
                      + (f", allowed: {r['range_tol_rad']:.2f}" if "range_tol_rad" in r
                         else "") + ")")
+        if r.get("park_reached") is False:      # short of the park pose (2026-12-10)
+            prev += (f"   (parked at {r['park_rad']:+.3f}, not `{h.get('park_pose')}`"
+                     + (f", pushing {r['park_push_nm']:.2f}"
+                        + (f"/{r['park_cap_nm']:.2f}" if "park_cap_nm" in r else "") + " Nm"
+                        if "park_push_nm" in r else "") + ": NOT trusted)")
         rows.append(f"  {n:16s} {r['stop']:>4s} {r['stop_rad']:+8.3f} "
                     f"{r['stop_stored_rad']:+8.3f}   {far}   "
                     f"{r['push_nm']:5.2f}/{r['cap_nm']:<5.2f}{prev}")
@@ -313,15 +318,24 @@ def wait_for_homing(ctl: ipc.CtlClient, timeout_s: float = 300.0) -> dict:
                 raise SystemExit(f"homing FAILED: {h['error']}\n  A tripped check "
                                  f"e-stops the service: its log says why; then "
                                  f"tools/dodo_ctl.py estop_reset.")
+            short = [n for n, r in h.get("results", {}).items()
+                     if r.get("park_reached") is False]
             if h["mode"] == "measure":
                 print("  measured: each stop's angle in the frame `calibrate` gave, the "
                       "frame kept. Over a few careful sessions, adopt each joint's mean, "
                       "both stops, with\n    python3 calibrate_joints.py --set-stop "
                       "<joint> lo|hi <rad>   (motor_service stopped, then restarted)")
             else:
-                print("  zeros from the stops. CHECK: the legs hang straight now. A knee "
-                      "or ankle that doesn't has a stop angle in joint_calib.py that is "
-                      "off by as much.")
+                print("  zeros from the stops. CHECK: the legs hang straight now"
+                      + (f" ({', '.join(short)} aside: below)" if short else "")
+                      + ". A knee or ankle that doesn't has a stop angle in joint_calib.py "
+                        "that is off by as much.")
+            if short:
+                print(f"  NOT at `{h.get('park_pose')}`: {', '.join(short)} (the table says "
+                      f"where). Caught on the way, or its drive's commutation is off (lost "
+                      f"encoder counts: the left knee, HANDOFF 2026-12-10 (b)); the two look "
+                      f"alike, so it is NOT trusted and `enable` refuses it. Next: "
+                      f"tools/dodo_ctl.py odrive_calibrate, then home again.")
             if h.get("far"):
                 print("  this session's limits: the stops found (status joints.<name>."
                       "stops_rad).")

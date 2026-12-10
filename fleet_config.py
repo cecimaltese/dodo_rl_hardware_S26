@@ -215,6 +215,15 @@ HOMING_RANGE_TOL_BY_JOINT = {"lower_leg_left": 0.5}
 # STOP_MARGIN_RAD inside the stops found THIS run. ~1 min more.
 HOMING_FAR_STOPS = True
 HOMING_CURRENT_A = 1.5       # motor current cap while homing (ctl `home current=`)
+# A higher current cap for the PARK only (the legs to HOMING_PARK_POSE after both
+# stops), per joint [A]. The stops, and so the zero and the range, are still pushed at
+# HOMING_CURRENT_A: a harder push winds the drivetrain up more and shifts the zero (see
+# HOMING_SETS_ZERO). The left knee: its park stops short of `straight` at 1.5 A
+# (2026-12-09/10); user, 2026-12-10: it needs to push a little harder. 2.0 A = 1.41 Nm
+# at a knee (motor_service.HOMING_MAX_CURRENT_A 3 A = 2.1). If its commutation breaks
+# in the park (HANDOFF log 2026-12-10 (b)), more current pushes the wrong way harder:
+# the park aborts once it moves 0.1 rad away from the pose.
+HOMING_PARK_CURRENT_A_BY_JOINT = {"lower_leg_left": 2.0}
 HOMING_SPEED_RAD_S = 0.3     # joint speed toward the stop (ctl `home speed=`)
 HOMING_PARK_POSE = "straight"   # a REFERENCE_POSES entry: where the legs end, limp
 # Whether `home` sets the zeros (zero=true: each homing stop reads its angle in

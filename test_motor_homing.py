@@ -12,7 +12,9 @@ unless a test asks parallel=false (one joint at a time).
 """
 from __future__ import annotations
 
+import importlib.util
 import time
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +27,11 @@ from test_motor_watchdog import (TEST_CAL, fleet, isolated_ports, service,  # no
                                  status)
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")  # damiao: bustype=
+
+_spec = importlib.util.spec_from_file_location(   # tools/dodo_startup.py: what dodo_ctl
+    "dodo_startup", Path(__file__).resolve().parent / "tools" / "dodo_startup.py")
+ds = importlib.util.module_from_spec(_spec)       # home prints after the run
+_spec.loader.exec_module(ds)
 
 OD = list(fleet_config.HOMING_STOPS)       # foot_left, lower_leg_left, foot_right, ...
 TRUE_ZERO = {"foot_left": 1.7, "lower_leg_left": -3.2,    # raw turns at the true q = 0
@@ -142,6 +149,25 @@ def first_inputs(fleet) -> dict:
     return {j: t[fleet.od_id[j]] for j in OD if fleet.od_id[j] in t}
 
 
+def held_after_park(fleet, j: str) -> float:
+    """Seconds the park held the joint after its move: from its last Set_Input_Pos
+    (the move's end) to the IDLE request that let it go limp."""
+    node = fleet.od_id[j]
+    t_move = max(t for t, n, _ in fleet.od_input_log if n == node)
+    return min(t for t, n, s in fleet.od_state_log
+               if n == node and s == AXIS_STATE_IDLE and t > t_move) - t_move
+
+
+def cap_nm(j: str, amps: float = 1.5) -> float:
+    """The most a current cap (homing's default 1.5 A) lets the joint push [joint Nm]."""
+    return amps * fleet_config.ODRIVE_TORQUE_CONSTANT * real2sim.gear_ratio(j)
+
+
+def park_cap_nm(j: str) -> float:
+    """... in the park, with fleet_config.HOMING_PARK_CURRENT_A_BY_JOINT's current."""
+    return cap_nm(j, max(1.5, ms.HOMING_PARK_CURRENT_A_BY_JOINT.get(j, 0.0)))
+
+
 FEET = [j for j in OD if j not in fleet_config.HOMING_AFTER]
 KNEES = [j for j in OD if j in fleet_config.HOMING_AFTER]
 
@@ -235,6 +261,9 @@ def test_home_zeros_each_joint_at_its_stop_then_parks_the_legs(service, fleet, f
         assert st["joints"][j]["pos_rad"] == pytest.approx(true_q(fleet, j), abs=2e-3), j
         assert true_q(fleet, j) == pytest.approx(0.0, abs=0.02), j
         assert fleet.od_state[node] == AXIS_STATE_IDLE, j
+        assert r["park_reached"] is True and "park_push_nm" not in r, j     # got there,
+        assert r["park_rad"] == pytest.approx(true_q(fleet, j), abs=0.02), j
+        assert held_after_park(fleet, j) < ms.HOMING_SETTLE_S + 0.5 * ms.HOMING_REACH_S, j
         log = fleet.od_limits_log[node]       # capped before its first setpoint, then back
         assert log[0][1:] == pytest.approx((100.0, 1.5)) and log[0][0] <= first_input[node]
         assert log[-1][1:] == pytest.approx(SAVED), j
@@ -478,6 +507,140 @@ def test_without_the_far_stops_the_limits_stay_joint_calibs(service, fleet, fast
         assert st["joints"][j]["pos_rad"] == pytest.approx(true_q(fleet, j), abs=2e-3), j
 
 
+# ── the park ─────────────────────────────────────────────────────────────────────
+def test_a_joint_short_of_straight_is_reported_and_not_trusted(
+        service, fleet, fast, zero_mode, capsys):
+    """The robot, 2026-12-09 15:31: on its way to `straight` the left knee stopped dead,
+    its drive pushing at the cap; the park went limp there without a word, and the
+    CHECK hint blamed joint_calib's stop angle. Caught on the way, or its commutation
+    off by about a quarter turn (lost encoder counts, 2026-12-10): the two look alike.
+    Now it is pushed on HOMING_REACH_S more, then reported and left uncalibrated, so
+    `enable` refuses it; the other joints are homed."""
+    _, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    with_stops(fleet)
+    j = "lower_leg_left"
+    node = fleet.od_id[j]
+    assert ctl.request("home", speed=3.0)["ok"]
+    wait_phase(ctl, j, "to the", 40.0)        # the park began, from +1.5: caught at +0.7
+    fleet.od_catch[node] = {"raw": true_cal(j).to_raw(0.7), "hold_s": float("inf")}
+    st = wait_homing(ctl, 40.0)
+    h = st["homing"]
+    assert h["error"] is None and not st["estopped"], st["estop_reason"]
+    r = h["results"][j]
+    assert r["park_reached"] is False and r["calibrated"] is False
+    assert r["park_rad"] == pytest.approx(0.7, abs=0.01)      # its frame: the true one
+    assert r["park_off_rad"] == pytest.approx(0.7, abs=0.01)
+    assert r["park_push_nm"] == pytest.approx(park_cap_nm(j), rel=0.05)    # at its
+    assert r["park_cap_nm"] == pytest.approx(park_cap_nm(j), abs=0.01)     # park cap
+    assert true_q(fleet, j) == pytest.approx(0.7, abs=0.01)   # left there, limp
+    assert held_after_park(fleet, j) >= ms.HOMING_SETTLE_S + ms.HOMING_REACH_S - 0.02
+    assert not st["all_calibrated"] and not st["joints"][j]["calibrated"]
+    assert st["joints"][j]["stops_from"] == "joint_calib"     # not its session's stops
+    for k in OD:
+        if k != j:
+            assert h["results"][k]["park_reached"] is True, k
+            assert st["joints"][k]["calibrated"], k
+            assert true_q(fleet, k) == pytest.approx(0.0, abs=0.02), k
+        assert fleet.od_state[fleet.od_id[k]] == AXIS_STATE_IDLE, k
+    limits_back(fleet, OD)
+    rep = ctl.request("enable")
+    assert not rep["ok"] and "short of `straight`: not trusted" in rep["error"], rep
+    assert "odrive_calibrate, then home again" in rep["error"]
+
+    capsys.readouterr()                       # what `dodo_ctl home` prints at the end
+    assert ds.wait_for_homing(ctl)["results"][j]["park_reached"] is False
+    out = capsys.readouterr().out
+    rows = {line.split()[0]: line for line in out.splitlines()
+            if line.split() and line.split()[0] in OD}
+    assert "parked at +0.70" in rows[j] and "NOT trusted" in rows[j], rows[j]
+    assert not any("parked" in rows[k] for k in OD if k != j), rows
+    assert f"({j} aside: below)" in out and f"NOT at `straight`: {j}" in out, out
+    assert "odrive_calibrate, then home again" in out, out
+
+
+def test_a_higher_park_current_applies_only_in_the_park(service, fleet, fast, zero_mode,
+                                                        monkeypatch):
+    """fleet_config.HOMING_PARK_CURRENT_A_BY_JOINT (the left knee, 2026-12-10): its drive
+    gets the higher cap once its stops are done, which are still pushed at the homing
+    current (the zero stays as joint_calib's angles were measured), and its saved limits
+    back after the park; the other joints never leave the homing current. A value above
+    HOMING_MAX_CURRENT_A is refused."""
+    _, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    with_stops(fleet)
+    j = "lower_leg_right"
+    monkeypatch.setattr(ms, "HOMING_PARK_CURRENT_A_BY_JOINT", {j: ms.HOMING_MAX_CURRENT_A + 1})
+    rep = ctl.request("home", speed=3.0)
+    assert not rep["ok"] and "HOMING_PARK_CURRENT_A_BY_JOINT" in rep["error"], rep
+    monkeypatch.setattr(ms, "HOMING_PARK_CURRENT_A_BY_JOINT", {j: 2.5})
+    rep = ctl.request("home", speed=3.0)
+    assert rep["ok"] and rep["park_current_a"] == {j: 2.5}, rep
+    st = wait_homing(ctl, 40.0)
+    assert st["homing"]["error"] is None and st["all_calibrated"], st["estop_reason"]
+    for k in OD:
+        r = st["homing"]["results"][k]
+        amps = [a for _, _, a in fleet.od_limits_log[fleet.od_id[k]]]
+        assert amps == pytest.approx([1.5, 2.5, 10.0] if k == j else [1.5, 10.0]), (k, amps)
+        assert r["push_nm"] == pytest.approx(cap_nm(k), rel=0.1), k    # its stops: 1.5 A
+        assert r["stop_rad"] == pytest.approx(stop_q(k)) and r["park_reached"], k
+    limits_back(fleet, OD)
+
+
+def test_a_joint_running_away_from_straight_aborts(service, fleet, fast, zero_mode):
+    """The robot, 2026-12-10: halfway to `straight` the left knee's encoder lost counts,
+    and its drive, pushing toward `straight` at the cap, drove it back into its far
+    stop (a broken commutation). Moving away from the pose while pushed toward it
+    aborts the run: e-stop, every leg not parked uncalibrated, the drives limp."""
+    _, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    with_stops(fleet)
+    j = "lower_leg_left"
+    node = fleet.od_id[j]
+    assert ctl.request("home", speed=3.0)["ok"]
+    wait_phase(ctl, j, "to the", 40.0)
+    t_end = time.monotonic() + 5.0            # on its way, past +1.0: the counts go
+    while true_q(fleet, j) > 1.0 and time.monotonic() < t_end:
+        time.sleep(0.002)
+    fleet.od_inverted[node] = True
+    st = wait_homing(ctl, 40.0)
+    reason = st["estop_reason"]
+    assert st["estopped"] and j in reason and "AWAY" in reason, reason
+    assert "commutation" in reason and "odrive_calibrate" in reason, reason
+    assert "park_reached" not in st["homing"]["results"][j]
+    for k in OD:
+        assert not st["joints"][k]["calibrated"], k
+        assert fleet.od_state[fleet.od_id[k]] == AXIS_STATE_IDLE, k
+    limits_back(fleet, OD)
+
+
+def test_a_joint_late_to_straight_is_pushed_on_until_it_gets_there(
+        service, fleet, fast, zero_mode, monkeypatch):
+    """Caught for 0.5 s on its way to `straight`: still short after the settle, it is
+    pushed on and gets there within HOMING_REACH_S. Nothing is reported, and the legs go
+    limp once it is there, not at the deadline."""
+    _, ctl = service
+    time.sleep(ms.STARTUP_GRACE_S)
+    monkeypatch.setattr(ms, "HOMING_REACH_S", 1.5)
+    with_stops(fleet)
+    j = "lower_leg_left"
+    node = fleet.od_id[j]
+    assert ctl.request("home", speed=3.0)["ok"]
+    wait_phase(ctl, j, "to the", 40.0)
+    fleet.od_catch[node] = {"raw": true_cal(j).to_raw(0.3), "hold_s": 0.5}
+    st = wait_homing(ctl, 40.0)
+    h = st["homing"]
+    assert h["error"] is None and st["all_calibrated"], st["estop_reason"]
+    assert fleet.od_catch[node] is None                      # it was caught, then let go
+    for k in OD:
+        r = h["results"][k]
+        assert r["park_reached"] is True and "park_push_nm" not in r, k
+        assert true_q(fleet, k) == pytest.approx(0.0, abs=0.02), k
+    held = held_after_park(fleet, j)          # past the settle: it waited for the knee
+    assert ms.HOMING_SETTLE_S + 0.1 < held < ms.HOMING_SETTLE_S + ms.HOMING_REACH_S - 0.3
+    limits_back(fleet, OD)
+
+
 # ── control ──────────────────────────────────────────────────────────────────────
 def test_disable_cancels_homing_without_an_estop(service, fleet, fast, zero_mode):
     _, ctl = service
@@ -562,6 +725,13 @@ def test_homing_config():
     for j, tol in fleet_config.HOMING_RANGE_TOL_BY_JOINT.items():   # a homed joint,
         lo, hi = real2sim.stops()[j]                                  # well inside its
         assert j in fleet_config.HOMING_STOPS and 0 < tol < 0.25 * (hi - lo), j   # range
+    od = {c.name: c for c in fleet_config.OD_JOINTS}
+    for j, amps in fleet_config.HOMING_PARK_CURRENT_A_BY_JOINT.items():   # a homed joint,
+        assert j in fleet_config.HOMING_STOPS, j                          # a higher cap in
+        assert fleet_config.HOMING_CURRENT_A < amps <= ms.HOMING_MAX_CURRENT_A, j   # the
+        assert amps < od[j].current_limit, j                              # park, within the
+        cap = amps * fleet_config.ODRIVE_TORQUE_CONSTANT * real2sim.gear_ratio(j)  # ceiling
+        assert cap < 0.5 * fleet_config.DRIVE_TORQUE_LIMIT_NM[j], j
 
 
 def plan(names, parallel):

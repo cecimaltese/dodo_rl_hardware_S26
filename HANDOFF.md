@@ -28,7 +28,7 @@ git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hard
 git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
     ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 363 passed, 2 skipped, 1 xfailed (2026-12-09)
+.venv/bin/python -m pytest   # 370 passed, 2 skipped, 1 xfailed (2026-12-10)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -116,8 +116,15 @@ the robot yet.
    current-capped, both stops). The stops were measured by homing in a careful
    `straight` frame and adopted, and `HOMING_SETS_ZERO = True`: each session is
    `odrive_calibrate` → `home` → `enable`, no reference pose. Since 2026-12-09 both
-   legs home at once (~1 min). **The left knee's motor bearing drags** (2026-12-09):
-   homing lets its range come out 0.5 rad short (`HOMING_RANGE_TOL_BY_JOINT`). Before
+   legs home at once (~1 min). **The left knee's commutation broke in a park** (log
+   2026-12-10 (b), its drive's own frames: it drove the knee the wrong way at the homing
+   cap). The cause is open: lost encoder counts, or something else (both knees' readings
+   drift when moved by hand, log (c)). The stalls blamed on its dragging motor bearing
+   (2026-12-09; homing lets its range come out 0.5 rad short,
+   `HOMING_RANGE_TOL_BY_JOINT`) may be the same. **Until it's understood, no `enable`
+   with it.** Its park gets 2.0 A (`HOMING_PARK_CURRENT_A_BY_JOINT`, log (c)); the park
+   aborts on a joint moving away from `straight` and leaves one that stops short
+   uncalibrated. Before
    policy runs, `home` twice: its "previous frame" offset ≤ ~0.02 (log 2026-12-09 (b),
    (c)). **The left hip pitch's zero moved** when the leg was remounted (log 2026-12-09
    (d)): re-zeroed 2026-12-09 (joint_calib.py: its zero and raw stops +1.004 rad, the
@@ -266,6 +273,187 @@ behind the CAD's (log 2026-12-04).
 ---
 
 ## 4. Log (newest first)
+
+### 2026-12-10 (d) — more park current didn't help: the left knee's encoder stops updating at the start of the park
+- **User:** ran `home` with the park current at 2.0 A (15:13), then set 3.0 A (15:16).
+  Recorded passively (motor_states, all four ODrives' frames).
+- **2.0 A (15:14:50):** the knee left its back-off point toward `straight` normally,
+  then at +1.531 rad its encoder reading froze (12.690 turns, not a count of change for
+  3.5 s) while the drive sat at its 2.0 A cap pushing toward `straight` and its setpoint
+  ran 6 turns ahead. A drive whose encoder stopped updating holds its field still, which
+  holds the rotor like a stepper: "stuck at the cap". Limp, the reading moved again.
+- **3.0 A (15:17:18):** the same at +1.517, frozen ~30 ms, then the counts resumed off
+  by what they missed: the motor ran AGAINST its own 3.0 A to +10.2 turns/s (2.49 rad/s)
+  within 30 ms; the homing over-speed check (2 rad/s) e-stopped it.
+- **All four of today's left-knee failures** started this way within 0.01–0.08 rad of
+  where the park starts (+1.569, just off the far stop): 14:26 +1.485 (→ wrong way),
+  15:02 +1.558 (stuck), 15:14 +1.531 (stuck), 15:17 +1.517 (→ wrong way). In ~2 h of
+  recordings (six homing runs) no other drive was ever driven against its own torque
+  (left knee 2, left ankle 0, right knee 0, right ankle 0), though the user's hand test
+  drifts on both knees. The right knee reported `axis_error 0x20000` at the start of its
+  knee stage in three runs (15:00 aborted; 15:14, 15:16 passed).
+- **So:** the left knee's encoder signal drops out, at that point of the park: a cable or
+  connector strained there (the leg swung back, the hip limp), its mounting, or noise as
+  all four drives start the park together. No current cap fixes a dropout; more current
+  makes the wrong-way runs faster. Claude's advice: the park current back to the
+  default, then find the dropout by hand: the shank slowly through that region near its
+  far stop, the drives limp, `tools/odrive_config.py watch` (node 3) or recorded, and
+  the encoder cable/connector and the hip's cable bundle wiggled in that pose.
+- **User's decision:** leave it for now and move the left knee's back-swing stop
+  earlier on the robot: it only happens that far back, and no policy needs the knee
+  there. Caveat (Claude): not every event was back there (2026-12-09 15:31 at +0.21
+  mid-park; the 12-01 (b) runaways coming out of the fold). Homing's checks catch it
+  anywhere; at full current it would be a runaway.
+- **After the stop is moved:** `odrive_calibrate` → `home`. The log line "lower_leg_left's
+  far hi stop at +X rad" is the new angle, printed before the range check, which may
+  e-stop on the shorter range. Then, service stopped, `python3 calibrate_joints.py
+  --set-stop lower_leg_left hi X`, restart, `home` twice. Then the left knee's
+  `HOMING_RANGE_TOL_BY_JOINT` entry (0.5) and `HOMING_PARK_CURRENT_A_BY_JOINT`
+  (3.0 A) can go: the default range tolerance applies again, and the park pushes at
+  1.5 A.
+
+### 2026-12-10 (c) — the left knee's park gets a higher current cap (2.0 A); its stops stay at 1.5 A
+- **User:** with `tools/odrive_config.py watch`, BOTH knees' readings drift when moved
+  back and forth by hand, so the encoder isn't the main issue; increase the left knee's
+  cap, it needs to push a little harder. `HOMING_RANGE_TOL_BY_JOINT` 0.75 didn't fix it
+  (it only judges the range after the far stop; the park comes after that).
+- **15:00 and 15:02 (log only, not recorded):** 15:00 aborted on the RIGHT knee:
+  `axis_error 0x20000` "after BUSY", a bit the service doesn't decode (fw 0.6 docs: a
+  motor-thermistor over-temperature or a homing/endstop flag, depending on the error
+  set; odrivetool `dump_errors` would tell); not seen again in the next run. 15:02: the
+  left knee's park stayed at +1.558, its back-off position, pushing 1.05 Nm at the cap;
+  reported, left uncalibrated (log (b)'s check).
+- **Built:** `fleet_config.HOMING_PARK_CURRENT_A_BY_JOINT = {"lower_leg_left": 2.0}`, a
+  higher cap for the park only, set as it starts (1.41 Nm at a knee). The stops, and so
+  the zero and the range, stay at `HOMING_CURRENT_A`: a harder push winds the drivetrain
+  up more and moves the zero (`HOMING_SETS_ZERO`'s note). The saved limits go back after
+  the park as before. `home`'s reply lists it (`park_current_a`) and its log names it; a
+  value above `HOMING_MAX_CURRENT_A` (3 A) is refused. A short joint's result carries
+  `park_cap_nm`, and the table shows push/cap.
+- **Caveat (Claude):** the 14:26 recording showed the drive at its cap pushing toward
+  `straight` while the knee drove the other way (log (b)); more current pushes that
+  harder, and the park aborts once it moves 0.1 rad away. Both knees drifting by hand
+  doesn't decide it: back-driving through the belts can skip teeth on either, which
+  shifts the reading but not the commutation. The 15:02 stall (no backing away) could be
+  a jam that more push breaks. The next run is recorded (motor_states and all four
+  ODrives' frames) to tell which.
+- **Tests:** the park current: refused above the ceiling; otherwise that joint's limits
+  go 1.5 → 2.5 (park) → saved, its stops pushed at 1.5 A, the others 1.5 → saved; the
+  caught-knee test expects its park cap; the config check bounds it. Mutations caught:
+  never applied, applied from the start (would move the zero), no ceiling. Suite:
+  370 passed, 2 skipped, 1 xfailed.
+
+### 2026-12-10 (b) — the left knee's encoder loses counts (its drive's frames); `enable` fails closed; the CAN queue
+- **User:** `home` left the left knee bent again; then `dodo_ctl enable`: "CanOperationError:
+  Failed to transmit: No buffer space available [Error Code 105]". The CAN buffer was
+  enlarged once before: the USB replug? (14:25–14:27, recorded passively: motor_states,
+  and nodes 3/4/7's CAN frames.)
+- **The park, from node 3's own frames:** halfway to `straight` (+1.49 rad, −1.8…−2.2
+  motor turns/s, the park's fastest) the encoder reading froze for 40 ms at 7.625 turns.
+  Then the motor ran the other way, up to 2.9 turns/s, into its far stop and stayed
+  there 3 s, while the drive commanded and measured +1.5 A, its cap, with a torque
+  target of −0.041 Nm toward its setpoint; Get_Error 0 throughout. The current loop
+  worked and the rotor turned against it: the drive's electrical angle no longer matched
+  the rotor. The encoder lost counts, or slipped on the shaft; a belt can't do that,
+  since it sits after the motor and its encoder. The new park check reported +1.649
+  ("caught?"). Then, limp, the knee fell freely to +0.841: its friction is ~0.1 Nm, not
+  the ~1 Nm credited to the "dragging bearing".
+- **So, earlier:** the 12-09 back-swing stalls (0.24–0.39 rad short at the cap), the
+  stuck fold (blamed on the bearing, log 2026-12-09 (c)), the 15:31 park stall (log
+  2026-12-10), the 12-01 (b) runaways and log 2026-12-09 (b)'s drifting reading all fit
+  this fault: a commutation off by a varying angle. The 0.5 rad range tolerance hides it.
+- **The failed enable left motors powered:** gains, limits and presets went out, then
+  the fleet was enabled (the hips first, then each ODrive's closed loop). The last
+  ODrive's request met a full transmit queue; the exception ended `enable`, which
+  answered ok:false and stayed "disabled". Nodes 3, 4 and 7 sat in closed loop at full
+  gains and 10 A, the hips likely enabled, for 10.5 s until Ctrl-C. The left knee
+  held still (+0.841, ~0 Nm) on the commutation that had just run it the wrong way.
+- **The queue:** both buses at the kernel's default 10 frames; can_od's qdisc dropped 3.
+  The user had set 1000 by hand (`ip link set ... txqueuelen 1000`, shell history); the
+  replug's new interfaces lost it, and the udev rule never set it.
+- **Built:**
+  - `motor_service`: `enable`'s energizing steps are `_energize()`; any exception in it
+    disables every motor again and says "fail closed". `_disable_all` retries a send
+    that fails (25 × 2 ms; a full queue drains in ~1 ms) instead of swallowing it.
+  - Below `MIN_TX_QUEUE` (100 frames) on a CAN interface (`tx_queue_len`, from sysfs;
+    the tests' virtual buses have none) the service warns at startup and refuses
+    `enable`, naming the `ip link` command.
+  - Homing's park: a joint that gets `HOMING_WRONG_WAY_RAD` (0.1) farther from the pose
+    than it had come while pushed toward it aborts the run ("AWAY … commutation is off
+    … odrive_calibrate, then home again"). One still short after the push-on is reported
+    and left uncalibrated, its session stops dropped; `enable`'s refusal says why, the
+    table marks it "NOT trusted".
+  - `setup/99-dodo-can.rules`: `txqueuelen 1000` at plug-in.
+- **Tests:** enable whose last ODrive closed-loop request raises ENOBUFS: every motor
+  off, "fail closed"; a disable failing twice still goes out; a 10-frame queue refused
+  with the command; a knee inverted halfway through the park aborts as a runaway, every
+  leg uncalibrated; a knee caught for good is reported, uncalibrated, and refused by
+  `enable` with the reason. Six mutations caught. Suite: 369 passed, 2 skipped, 1 xfailed.
+- **Next (user):**
+  - Now `sudo ip link set can_od txqueuelen 1000` and the same for `can_dm`; for good
+    `sudo cp setup/99-dodo-can.rules /etc/udev/rules.d/ && sudo udevadm control
+    --reload`.
+  - **No `enable` with the left knee until its encoder is fixed:** at full current
+    (10 A, ~7 Nm) the same fault is a runaway (12-01 (b)). Look at its encoder cable and
+    connector (repaired in November) and the encoder's mounting on the motor, next to
+    the dragging top bearing.
+  - Read-only check (motor_service stopped; `tools/odrive_config.py watch`, node 3):
+    swing the knee by hand between its stops, slowly, then fast, a few times. The
+    reading at each stop should repeat. A drift that grows with speed means lost
+    counts; a mark on the motor bell tells the encoder from the transmission.
+  - Once fixed: `HOMING_RANGE_TOL_BY_JOINT` back to the default 0.15.
+
+### 2026-12-10 — the park leaves the left knee short of `straight` (caught at the cap): now checked and reported
+- **(Corrected in (b):** the drive's frames show a broken commutation, not a catch, and
+  the friction is ~0.1 Nm. A joint short of the pose is now left uncalibrated, not
+  "zero unaffected".)
+- **User:** after `home` (2026-12-09, 18:36 and 18:50) the left shank doesn't get back
+  to hanging straight: "a small jolt, then the foot moves down, then it goes, but only
+  partly". The only change since: every USB cable replugged (IMU, both CAN adapters).
+  (The user's "stepper motor style odrive calibration" is `home`.)
+- **Not the replug, not the zeros:** can_od received 3.06 M frames since the replug, 0
+  errors or drops. Its error-passive state came from motor_service's shutdown IDLE
+  frames, sent after the drives lost power at 18:50 and delivered when they powered up
+  on 12-10. The homing code is unchanged since 308f6aa. Both runs found the left knee's
+  stops at 0.3 rad/s (fold to back-swing 17.3 s between the log lines, as in the
+  afternoon) with ranges 4.945 / 4.948 (afternoon 4.93–4.96): its zero, taken at the
+  fold, is fine. The `straight` CHECK hint ("a stop angle that is off") misled here.
+- **The park never checked arrival:** to `straight` in ~2.5 s (knee ≤ ~0.95 rad/s),
+  still at the 1.5 A cap (1.06 Nm at a knee), held 0.3 s, then limp. A joint caught on
+  the way was left there, and limp, the bearing's drag keeps the left knee where it is.
+- **The 12-09 afternoon recording shows it** (passive, 15:08–15:38, five homing runs;
+  an earlier session's scratch `startup_rec.csv`). Four parks clean: the left knee
+  within 0.004 rad of `straight` with ≤ 0.3 Nm. At 15:31 it followed the park at
+  ~0 Nm, then stopped dead at +0.208 rad, its drive at the cap (−1.05…−1.07 Nm) for
+  0.85 s while the right knee finished; the park went limp. With the drive limp it then
+  moved at a steady 0.65 rad/s to −0.301 (a hand?), and the enable 13 s later ended with
+  the left knee pushing −4.6 Nm against something moving it +0.26 rad. A sudden catch,
+  not a drag slowly growing: like that morning's back-swing stalls and the stuck fold
+  (log 2026-12-09). Most likely the left knee's motor bearing (log (c)): one park in
+  five that afternoon, the user saw it again in the evening.
+- **Built (`motor_service._Homing._park`):** held `HOMING_SETTLE_S`; a joint not within
+  `HOMING_REACH_TOL_RAD` (0.05) of the pose by then is pushed on, still capped, up to
+  `HOMING_REACH_S` (1 s) more, and once there it settles like the others. Still short:
+  a warning (where it stopped, how hard it pushed), not an abort. Its zero came from
+  its stop, so it stays calibrated and limp where it is. Results per joint: `park_rad`,
+  `park_off_rad`, `park_reached`, and `park_push_nm` when short. `home`'s table
+  (`tools/dodo_startup.py`, also `dodo_ctl home`) marks it ("parked at +0.208, not
+  `straight`: caught, pushing 1.06 Nm"); the hint says it's no wrong zero, and not to
+  straighten it by hand. The 1.5 A cap is unchanged.
+- **Tests:** the fake drives got a catch (`od_catch`: can't pass a raw position for
+  `hold_s` once there) and a Set_Axis_State log. Caught for good at +0.7: homing
+  passes, the knee reported at +0.70 pushing at the cap, held `HOMING_SETTLE_S +
+  HOMING_REACH_S` after its move, the others straight; the table and the hint as above.
+  Caught 0.5 s: pushed on, gets there, settles; nothing reported, limp once there. The
+  full run: every joint `park_reached`, held only the settle. Mutations caught: no
+  extra push, never reporting, always waiting the full second, the table or the hint
+  not marking it. Suite: 365 passed, 2 skipped, 1 xfailed.
+- **On the robot (user):** after a short park, don't straighten the left leg by hand
+  (moved by hand, its transmission slipped: log 2026-12-09 (b)). `enable` moves it from
+  where it is; or `home` again. The bearing: replace it. The catches are getting more
+  frequent, and the 0.3 rad/s approaches will be next.
+- **Not built:** pushing a caught joint harder (a higher current for the park only).
+  Forcing a catching bearing may damage it further; the report is enough to act on.
 
 ### 2026-12-09 (i) — `2026-12-09_17-45-34` checkpoint 3800: stands and steps on the measured-robot sim; walks slowly
 - **Run `2026-12-09_17-45-34`** (log (h)'s fine-tune, 3001–4999, 55 min): reward −5 → 15–17
