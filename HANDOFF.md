@@ -28,7 +28,7 @@ git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hard
 git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
     ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 359 passed, 2 skipped, 1 xfailed (2026-12-09)
+.venv/bin/python -m pytest   # 363 passed, 2 skipped, 1 xfailed (2026-12-09)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -266,6 +266,71 @@ behind the CAD's (log 2026-12-04).
 ---
 
 ## 4. Log (newest first)
+
+### 2026-12-09 (i) — `2026-12-09_17-45-34` checkpoint 3800: stands and steps on the measured-robot sim; walks slowly
+- **Run `2026-12-09_17-45-34`** (log (h)'s fine-tune, 3001–4999, 55 min): reward −5 → 15–17
+  (the old run's 43 on the easier DR), episodes 165 → ~840 steps; tracking reward
+  0.22/0.54 (linear/turn) vs the old 0.31/0.71.
+- **Checkpoints 3500–4999** (`ev/select.sh`: 128 seeded randomized robots in mjlab with
+  the training DR + latency; `faults/measured_eval.sh` through the stack): every one passes
+  all six measured-robot runs (stand 20 s, README step 8's stepping run, the full tour,
+  flex 60, flex damping 0.15, the rigid sim). mjlab falls 3–13, robots over 5.4 rad/s
+  26–44 (≤ 0.1 % of the steps, at the starts and at the hardest DR). **3800**: 3 falls,
+  31 robots, deploy peak 3.24 rad/s (4400: 3 / 36 / 3.84, a bit faster). Exported
+  (ONNX vs torch 5.5e-06; the contract the 8 driven joints, default `stand`).
+- **Its sim results:** measured-robot sim: stand 0.30 rad/s, stepping run 2.46, tour
+  2.63, flex 60 2.42, damping 0.15 2.22, rigid tour 3.24; 21-15-36 fell in all but the
+  stand. Rigid README step 8 run: OK, 3.3 steps/s, drift 0.04 m/s forward, joints ≤ 2.6.
+  The log (r) calibration-error cases: all 12 that reach the policy stand (≤ 0.34 rad/s,
+  tilt ≤ 7.6°; bl4k50 falls in the PD hold, as always). **Walks slowly**: 0.09/0.12 m/s
+  at 0.3/0.5 (21-15-36: 0.25/0.35), sideways/backward barely, turns 0.2–0.3 at 0.6.
+- **Tests:** `test_sim2sim_stands_walks_and_turns` wants > 0.15 m/s at 0.3: for a
+  flex-trained policy (`FLEX_TRAINED`: its env.yaml has `flex_stiffness`) > 0.07. Suite:
+  363 passed, 2 skipped, 1 xfailed. README step 8 runs it.
+- **Next (user):** README step 8 on the robot (stand, then step in place), recorded.
+  Walking speed: a longer or from-scratch run with the flex DR, if stepping works.
+
+### 2026-12-09 (h) — the sim check: the legs' flex + the slower hips reproduce the stepping e-stop; retrain started
+- **User:** "Lets go for the sim check and then retrain."
+- **A model of the real hips** (scratch `rec1209/tau_lag.py`: `FAULT_HIP_CMD_DELAY_MS`
+  delays the hips' targets, `FAULT_TAU_LAG_MS` smooths their torque; faults'
+  `FAULT_HIP_FRICTIONLOSS`), fitted to log (g)'s step test on the hanging sim: a
+  command 8–11 ms late plus 0.4–0.6 Nm friction reproduces the robot's 50 % time
+  (35–43 ms) and its 0–2 swings; to also get its slow torque build-up (first change
+  15 ms, 0.3× the PD), a 10–15 ms smoothing, which then overshoots more than the
+  robot (46–64 %): the real hips are better damped than modeled. **No hip model alone
+  makes stepping in place fail** (C11 F0.4, C8 L5 F0.5, C8 L12 F0.6, C11 L10 F0.6, with
+  or without the IMU at 68 Hz), even those whose torque lags the PD like the robot's.
+- **The legs' flex** (faults' `FAULT_COMPLIANCE_K/_D` + `FAULT_BACKLASH_JOINTS=upper_leg,hip`:
+  a spring after each hip joint), fitted to the video directly in MuJoCo
+  (`hiptest/flex_freq.py`, hanging, a 0.03 rad hip-pitch step): 30 Nm/rad and
+  0.25–0.3 Nm·s/rad give 6.8 Hz, a first swing of 2.4–3.8 mm, 0.46–0.62 left per swing
+  (video: ~6.5 Hz, 3–4 mm, ~1/3). At the knees/ankles it would take 15 Nm/rad (sags in
+  stance): not there.
+- **The step run's schedule** (`run_policy --record` on an in-process sim, `rec1209/sim_step.py`):
+  flex alone: still standing, > 5.4 rad/s 0.74 s into stepping; **flex + the measured
+  hips: 0.20 s in** (robot: 0.38 s), the hips' torque then lagging the PD as on the robot
+  (0.5/0.5); + IMU 68 Hz: 0.22 s; flex 45 Nm/rad: 0.52 s; hips + IMU without flex: fine.
+  The sim's body rocks less than the robot's did (±1 vs ±3.7 rad/s): same onset and
+  cause (a joint over 5.4 rad/s), not the same picture.
+- **Through the deploy stack** (`faults/measured_eval.sh`: `tools/sim2sim.py --pose stand`
+  on that sim; flex 30/0.25 + hips C11 L10 F0.6 + IMU 68 Hz) with `2026-12-08_21-15-36`:
+  stands still 20 s (tilt 1.2°, as on the robot), **falls** in README step 8's stepping
+  run (13.8 rad/s) and in the full tour, also with flex 60 or damping 0.15; the rigid
+  sim: OK. That's the bar for the retrain.
+- **In mjlab** (eval_dodo, 64 randomized robots, the training DR + latency) the policy
+  falls once the flex is in: 25–150 Nm/rad: 9 falls standing, 33–44 per 4 s stepping or
+  walking; 60–150: 6 / 10–28; rigid with the hips 0–16 ms late + friction: 2 / 0–2;
+  rigid with the IMU 0/20 ms late: 1 / 0–5.
+- **Retrain** (unitree_rl_mjlab `a842169`, local): `get_spec(flex=True)` adds a passive
+  `flex_<joint>` hinge after each hip joint (Dodo-Flat randomizes it 25–150 Nm/rad,
+  0.1–0.4 Nm·s/rad); every joint-reading term held to the eight driven joints
+  (`ACTUATED_JOINTS`), so the contract is unchanged (35 observations, 8 actions); hips
+  0–16 ms command delay (knees/ankles 0–8), hip friction 0–0.6 Nm; the actor's IMU terms
+  0 or 20 ms late. Fine-tuned from `2026-12-08_21-15-36/model_3000`, 2000 iterations
+  (run `2026-12-09_17-45-34`). The export keeps the flex joints out of the contract
+  (`driven_joints_only`, `dodo_metadata`), and `test_mjlab_policy`'s model comparison
+  drops them from the training model (sim_service is the rigid robot).
 
 ### 2026-12-09 (g) — the hips' step test (`dodo_startup --hip-steps`); the hand tests couldn't bend the hips
 - **User's hand tests** (log (e)'s plan, `tools/imu_latency.py --save`, PD stand, full

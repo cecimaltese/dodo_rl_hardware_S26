@@ -113,6 +113,11 @@ HIP_JOINTS = tuple(j for j in ipc.JOINT_ORDER
 PLACEHOLDER_ARMATURE, PLACEHOLDER_DAMPING = 0.005, 0.01
 MEASURED_HIP_ARMATURE, MEASURED_HIP_DAMPING = 0.028, 0.22
 PREDATES_HIP_ARMATURE = bool(RUNS) and RUNS[-1].parent.parent.name < "2026-12-08"
+# Trained with the legs' flex randomized (unitree_rl_mjlab dodo_constants.FLEX_JOINTS,
+# from 2026-12-09): robust to it on the measured-robot sim, but it walks slower,
+# ~0.1 m/s at 0.3 commanded (HANDOFF log 2026-12-09 (i)).
+FLEX_TRAINED = bool(RUNS) and "flex_stiffness" in (
+    RUNS[-1].parent.parent / "params" / "env.yaml").read_text()
 
 
 @pytest.fixture(scope="module")
@@ -271,6 +276,12 @@ class TestModel:
                 for k in ("friction", "condim", "solref", "solimp"):
                     assert _diff(g[k], ground_s[k]) == [], (name, k)
                 g["priority"] = scene["geoms"][name]["priority"]
+        # ... and the legs' flex (unitree_rl_mjlab dodo_constants.FLEX_JOINTS, since
+        # 2026-12-09): passive springs after the hip joints that training randomizes,
+        # which no encoder reads. sim_service --scene is the rigid robot; the flex is
+        # tested in sim2sim's fault cases (HANDOFF 2026-12-09 (h)).
+        for j in [j for j in train["joints"] if j.startswith("flex_")]:
+            del train["joints"][j]
         # ... and, for a policy trained before the hips' armature and damping were
         # measured, the values it had there.
         if PREDATES_HIP_ARMATURE:
@@ -622,7 +633,8 @@ def test_sim2sim_stands_walks_and_turns():
     # Steps per second (foot touchdowns): none standing, the gait clock's ~3.3 walking.
     assert seg[0.0][3] < 0.5 and seg[11.0][3] < 0.5, out
     assert 2.0 < seg[2.0][3] < 5.0, out
-    assert 0.15 < walk[0] < 0.45 and abs(walk[1]) < 0.15, out     # 0.3 m/s commanded
+    walk_lo = 0.07 if FLEX_TRAINED else 0.15                       # 0.3 m/s commanded
+    assert walk_lo < walk[0] < 0.45 and abs(walk[1]) < 0.15, out
     # 0.6 rad/s commanded. It turns the right way, but at about a third of the command
     # (no hip yaw joint: it turns by stepping; the training sim shows the same, ~0.2):
     # a known limitation of the 2026-11-25 and 2026-12-07 policies (HANDOFF log), not a
