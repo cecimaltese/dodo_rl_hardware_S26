@@ -154,3 +154,32 @@ class TestComOverTheFeet:
     def test_squat_and_stance_hardly_move_it(self, com_mm):
         for knobs in (dict(squat=0.1), dict(squat=0.2), dict(stance=0.05)):
             assert abs(com_mm(ds.adjust_pose(HOME, **knobs)) - com_mm(HOME)) < 4.0, knobs
+
+
+class TestHipSteps:
+    """--hip-steps (HANDOFF log 2026-12-09 (g)): the hips' step test's plan."""
+
+    def test_one_joint_at_a_time_out_and_back(self):
+        plan = ds.hip_step_plan(0.03)
+        assert [p[2] for p in plan] == [j for j in ds.HIP_STEP_JOINTS
+                                        for _ in range(ds.HIP_STEP_REPEATS)]
+        assert plan[0][0] == ds.HIP_STEP_SETTLE_S
+        for (t_on, t_off, _, _), nxt in zip(plan, plan[1:] + [None]):
+            assert t_off - t_on == pytest.approx(ds.HIP_STEP_ON_S)
+            if nxt is not None:                    # back for HIP_STEP_OFF_S, no overlap
+                assert nxt[0] - t_off == pytest.approx(ds.HIP_STEP_OFF_S)
+        assert ds.hip_steps_end(plan) == pytest.approx(plan[-1][1] + ds.HIP_STEP_OFF_S)
+
+    def test_hip_rolls_step_outward_hip_pitches_forward(self):
+        offs = {j: off for _, _, j, off in ds.hip_step_plan(0.03)}
+        assert offs == {"hip_left": 0.03, "hip_right": -0.03,     # as --stance: outward
+                        "upper_leg_left": 0.03, "upper_leg_right": 0.03}
+
+    def test_offsets_in_force(self):
+        plan = ds.hip_step_plan(0.03, ["hip_right"])
+        t_on, t_off = plan[0][:2]
+        assert ds.hip_step_offsets(plan, t_on - 0.01) == {}
+        assert ds.hip_step_offsets(plan, t_on) == {"hip_right": -0.03}
+        assert ds.hip_step_offsets(plan, t_off - 0.01) == {"hip_right": -0.03}
+        assert ds.hip_step_offsets(plan, t_off) == {}
+        assert ds.hip_steps_end([]) == 0.0

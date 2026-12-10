@@ -267,6 +267,47 @@ behind the CAD's (log 2026-12-04).
 
 ## 4. Log (newest first)
 
+### 2026-12-09 (g) — the hips' step test (`dodo_startup --hip-steps`); the hand tests couldn't bend the hips
+- **User's hand tests** (log (e)'s plan, `tools/imu_latency.py --save`, PD stand, full
+  gains): `hips_floor.npz` (rocked on the floor: body roll −2…+4°, pitch 0…12°) and
+  `hips_hang.npz` (hanging, feet pushed). Neither bent the hips: ≤ 7 mrad and 0.25 rad/s
+  (hip pitches not at all); the robot rocked on its feet or swung on the gantry instead.
+  At that level the hips' stiffness is right (138–149 Nm/rad at 200 Hz, no delay); their
+  damping isn't measurable (speeds at the encoder's noise). Knees and ankles exactly as
+  set: kp 50, kd 0.73–0.77, no delay (R² ≥ 0.998).
+- **Built: `dodo_startup.py --hip-steps RAD`** (≤ 0.08; `--hip-steps-out`): in the hold,
+  the robot HANGING, one hip joint at a time steps its target RAD and back, 2× (hip rolls
+  outward, as `--stance`; hip pitches +), 0.6 s each, the rest held; every motor_states
+  message recorded in a thread with the commands; then park. Refused if a stepped
+  target leaves the command band; asks that the robot hangs. Tests: the plan
+  (`test_dodo_startup.py`), the run against the hanging sim (`test_sim_scene.py`).
+- **The sim's answers** (`sim_service --scene --gantry`, 0.04 rad, scratch fault
+  wrappers): ideal hips (kp 150, kd 1.5) reach 50 % in 19 ms, overshoot 26 %, swing
+  past the target once, settle in 0.13 s, 1.6 rad/s. Without damping: 82 %, 11 swings,
+  > 0.5 s. Torque 5 ms late: 48 %, 3–4 swings. 10 ms late: 106–138 %, 11 swings, up to
+  4.1 rad/s. Smoothed over 10 ms: 65 %, 10 swings. Smoothed over 15 ms: the hanging leg
+  shakes at 14 rad/s before any step (not the robot: it hung still). For the robot
+  0.03 rad: the worst plausible case stays ~3 rad/s.
+- **On the robot** (`hip_steps_1209.npz`, 0.03 rad; user: "just some quick twitches",
+  the lower legs shaking a little after each, the printed parts flexing): the hips'
+  **damping works** (0–2 swings past the target, overshoot ≤ 17 % out / 29–39 % back,
+  gearbox friction helping): "no damping" is ruled out. They **respond late**: their
+  torque first changes 14.8 ms (14.6–16.6) after the command is published, sim 4.0 ms,
+  on all 16 steps; nothing at all before. And **softer**: that first change is 0.2–0.5×
+  what the PD asks (sim 0.86×), then it trails the PD by ~10 ms; the leg's acceleration
+  matches the reported torque, so likely the real one. 50 % of a step at 35–45 ms (sim
+  19). The knee/ankle encoders see ≤ 1 mrad after the hip steps: the lower legs' shaking
+  is flex below the motors, which only a camera sees. In sim a hip torque 10 ms late
+  crashes stepping in place (log (e)); training covers a 0–8 ms command delay.
+- **The user's video** (`~/git/step_test_gantry.mp4`, side view of the right leg, 30
+  fps; video time = hold time + 1.06 s): tracking the shank and foot, after each of
+  the right hip pitch's steps the hip itself settles within ~2 frames (as its encoder
+  says), but the foot keeps swinging: ~6.5 Hz, the first swing ~35–45 % of the step
+  (~5 px peak to peak, ~3–4 mm at the foot), a third left each swing, gone after ~3
+  swings (~0.45 s). That's compliance below the joint encoders (printed links or the
+  knee/ankle belts); the model's legs are rigid. (Near the ~6 Hz rocking of log (e)'s
+  stepping run, which was on the floor: suggestive only.)
+
 ### 2026-12-09 (f) — an e-stop while enabled damps the joints for 3 s before they go limp
 - **User:** "the estop just disables all motors, which causes some pretty harsh
   crashes. Can we instead always hand it to a PD controller with P=0? This way we can

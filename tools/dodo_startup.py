@@ -36,6 +36,9 @@ become the policy); rehearse here first. Works against sim_service too.
     python3 tools/dodo_startup.py --pose straight # any scene.xml keyframe
     python3 tools/dodo_startup.py --legs-back 0.1 # `home`, legs swung back 0.1 rad:
                                                   # COM ~35 mm forward over the feet
+    python3 tools/dodo_startup.py --pose stand --hip-steps 0.04
+                                                  # HANGING: the hips' step test, each
+                                                  # hip joint 0.04 rad and back, recorded
 
 On the floor the PD stand only holds with the COM over the middle of the feet: in
 dodo_assets' model, from ~10 to ~65 mm in front of the heel (feet 95 mm long). `home`
@@ -108,6 +111,87 @@ def adjust_pose(pose: dict, legs_back: float = 0.0, squat: float = 0.0,
     out["hip_left"] += stance
     out["hip_right"] -= stance
     return out
+
+
+# --hip-steps: the hips' response to a known target step, robot hanging (HANDOFF log
+# 2026-12-09 (g)). The Damiao hips' torque lagged their PD in the policy runs (log (e)),
+# but hand pushes on the hanging robot swing it instead of bending a hip: a commanded
+# step is a known input, and the leg's motion after it shows the real stiffness,
+# damping and delay (compare: the same run against sim_service --scene --gantry).
+HIP_STEP_JOINTS = ("hip_left", "hip_right", "upper_leg_left", "upper_leg_right")
+HIP_STEP_OUT = {"hip_left": +1.0, "hip_right": -1.0}   # hip rolls step outward (--stance)
+HIP_STEP_MAX_RAD = 0.08
+HIP_STEP_SETTLE_S = 1.0      # holding before the first step
+HIP_STEP_ON_S = 0.6          # each step held this long, then back for HIP_STEP_OFF_S
+HIP_STEP_OFF_S = 0.6
+HIP_STEP_REPEATS = 2
+
+
+def hip_step_plan(delta: float, joints=HIP_STEP_JOINTS) -> list:
+    """[(t_on, t_off, joint, offset [rad])], seconds into the hold: one joint at a time,
+    its target `delta` away (a hip roll outward, a hip pitch +) and back,
+    HIP_STEP_REPEATS times each."""
+    plan, t = [], HIP_STEP_SETTLE_S
+    for j in joints:
+        for _ in range(HIP_STEP_REPEATS):
+            plan.append((t, t + HIP_STEP_ON_S, j, HIP_STEP_OUT.get(j, 1.0) * delta))
+            t += HIP_STEP_ON_S + HIP_STEP_OFF_S
+    return plan
+
+
+def hip_step_offsets(plan: list, t: float) -> dict:
+    """{joint: target offset [rad]} in force `t` s into the hold."""
+    return {j: off for t_on, t_off, j, off in plan if t_on <= t < t_off}
+
+
+def hip_steps_end(plan: list) -> float:
+    """When the plan is over (the last step back, settled), s into the hold."""
+    return plan[-1][1] + HIP_STEP_OFF_S if plan else 0.0
+
+
+class StateRecorder:
+    """Every motor_states message (200 Hz from motor_service), with its arrival time,
+    in a thread: the control loop's conflating subscriber sees only the newest."""
+
+    def __init__(self):
+        import threading
+        self.rows = []
+        self._stop = threading.Event()
+        self._th = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        sub = ipc.Subscriber(ipc.TOPIC_MOTOR_STATES, conflate=False)
+        try:
+            while not self._stop.is_set():
+                m = sub.recv(timeout_s=0.1)
+                if m is not None:
+                    self.rows.append((time.monotonic(), list(m.pos), list(m.vel),
+                                      list(m.torque), m.global_flags))
+        finally:
+            sub.close()
+
+    def start(self) -> None:
+        self._th.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._th.join(timeout=1.0)
+
+
+def save_hip_steps(path: str, rec: StateRecorder, cmd_log: list, plan: list,
+                   delta: float, t0: float) -> None:
+    """The step test's raw record, times in s since the hold started (t0)."""
+    import numpy as np
+    rows = rec.rows
+    np.savez_compressed(
+        path, st_t=np.array([r[0] - t0 for r in rows]),
+        pos=np.array([r[1] for r in rows]), vel=np.array([r[2] for r in rows]),
+        torque=np.array([r[3] for r in rows]), flags=np.array([r[4] for r in rows]),
+        cmd_t=np.array([c[0] - t0 for c in cmd_log]), cmd=np.array([c[1] for c in cmd_log]),
+        wire_joints=np.array(ipc.JOINT_ORDER), delta=np.array(delta),
+        plan_t_on=np.array([p[0] for p in plan]), plan_t_off=np.array([p[1] for p in plan]),
+        plan_joint=np.array([p[2] for p in plan]), plan_offset=np.array([p[3] for p in plan]))
+    print(f"[steps] {len(rows)} motor_states, {len(cmd_log)} commands -> {path}")
 
 
 def outside_band(pose: dict, bands: dict) -> list:
@@ -331,8 +415,18 @@ def main():
     ap.add_argument("--no-park", action="store_true",
                     help="on exit just disable (legs go limp) instead of "
                          "folding back to the start pose first")
+    ap.add_argument("--hip-steps", type=float, default=0.0, metavar="RAD",
+                    help="the hips' step test, the robot HANGING with its feet off the "
+                         "floor: in the hold, one hip joint at a time (hip rolls outward, "
+                         f"hip pitches +) steps its target RAD and back, "
+                         f"{HIP_STEP_REPEATS}x; every motor_states message is recorded to "
+                         f"--hip-steps-out; then park. At most {HIP_STEP_MAX_RAD} rad")
+    ap.add_argument("--hip-steps-out", default="hip_steps.npz", metavar="FILE.npz",
+                    help="where --hip-steps saves its record (default hip_steps.npz)")
     ap.add_argument("--yes", action="store_true", help="don't ask before enabling")
     args = ap.parse_args()
+    if args.hip_steps and not 0.0 < args.hip_steps <= HIP_STEP_MAX_RAD:
+        raise SystemExit(f"--hip-steps {args.hip_steps}: must be in (0, {HIP_STEP_MAX_RAD}]")
     try:
         pose = stand_pose(args.pose)
     except (KeyError, FileNotFoundError) as e:
@@ -367,6 +461,25 @@ def main():
             f"clamp it, and the soles would no longer be parallel to the body); "
             f"nothing moved:\n" + "\n".join(
                 f"  {j}: {q:+.3f} rad, band [{lo:+.3f}, {hi:+.3f}]" for j, q, (lo, hi) in bad))
+    plan = []
+    if args.hip_steps:
+        plan = hip_step_plan(args.hip_steps, [j for j in HIP_STEP_JOINTS if j in joints])
+        if not plan:
+            raise SystemExit("--hip-steps: no hip joint in this fleet")
+        bad = outside_band({j: pose[j] + off for _, _, j, off in plan},
+                           command_bands(joints))
+        if bad:
+            raise SystemExit("--hip-steps: a stepped target leaves the command band; "
+                             "nothing moved:\n" + "\n".join(
+                                 f"  {j}: {q:+.3f} rad, band [{lo:+.3f}, {hi:+.3f}]"
+                                 for j, q, (lo, hi) in bad))
+        print(f"\nhip step test: {', '.join(dict.fromkeys(p[2] for p in plan))}, each "
+              f"{HIP_STEP_REPEATS}x {args.hip_steps:.3f} rad and back, "
+              f"{hip_steps_end(plan):.0f} s in the hold, then park. "
+              f"The robot must HANG, its feet off the floor.")
+        if not args.yes and input("  is it hanging, feet free? [y/N] ").strip().lower() \
+                not in ("y", "yes"):
+            raise SystemExit("aborted (nothing enabled).")
 
     # 1b) the ODrives' own motor/encoder calibration (once per power-up) ---------
     if args.odrive_calibrate:
@@ -429,21 +542,39 @@ def main():
     q_home = [pose[ipc.JOINT_ORDER[i]] if ipc.JOINT_ORDER[i] in present else ipc.NO_COMMAND
               for i in range(ipc.N_JOINTS)]
 
+    rec, cmd_log, t0 = None, [], time.monotonic()
     try:
         ramp_to(pub, sub, loop, q_start, q_home, args.ramp, f"ramp to '{pose_label}'")
 
-        # 5) hold ---------------------------------------------------------------
-        print(f"[hold] at '{pose_label}' — Ctrl-C to fold back down." if
-              not args.hold_secs else f"[hold] {args.hold_secs:.0f}s ...")
+        # 5) hold (--hip-steps: the step test in it, recorded) ----------------------
+        hold_s = hip_steps_end(plan) if plan else args.hold_secs
+        if plan:
+            rec = StateRecorder()
+            rec.start()
+            print(f"[hold] at '{pose_label}', the hip step test: {hold_s:.1f} s ...")
+        else:
+            print(f"[hold] at '{pose_label}' — Ctrl-C to fold back down." if
+                  not hold_s else f"[hold] {hold_s:.0f}s ...")
         t0 = time.monotonic()
         last_print = 0.0
-        while not args.hold_secs or time.monotonic() - t0 < args.hold_secs:
-            pub.send(ipc.MotorCommands(target_pos=q_home))
+        stepping = set()
+        while not hold_s or time.monotonic() - t0 < hold_s:
+            q_cmd = q_home
+            if plan:
+                offs = hip_step_offsets(plan, time.monotonic() - t0)
+                q_cmd = [q if math.isnan(q) else q + offs.get(ipc.JOINT_ORDER[i], 0.0)
+                         for i, q in enumerate(q_home)]
+                cmd_log.append((time.monotonic(), q_cmd))
+                for j, off in offs.items():
+                    if j not in stepping:
+                        print(f"[steps] {j} {off:+.3f} rad and back", flush=True)
+                stepping = set(offs)
+            pub.send(ipc.MotorCommands(target_pos=q_cmd))
             st_msg = sub.latest()
             if st_msg is not None:
                 if st_msg.estopped:
                     raise SystemExit("[hold] service E-STOPPED — check its log")
-                if time.monotonic() - last_print > 0.5:
+                if not plan and time.monotonic() - last_print > 0.5:
                     err = [abs(st_msg.pos[i] - q_home[i])
                            for i in range(ipc.N_JOINTS)
                            if not math.isnan(q_home[i])]
@@ -455,6 +586,12 @@ def main():
     except KeyboardInterrupt:
         print()
     finally:
+        if rec is not None:
+            rec.stop()
+            try:
+                save_hip_steps(args.hip_steps_out, rec, cmd_log, plan, args.hip_steps, t0)
+            except Exception as e:
+                print(f"[steps] saving {args.hip_steps_out} failed: {e}")
         try:
             if not args.no_park:
                 # From the targets being held now, not the measured (sagged) angles.

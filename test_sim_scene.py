@@ -221,6 +221,31 @@ class TestPdStand:
         assert t["base_z"] == pytest.approx(STAND_Z, abs=0.01), t
         assert t["max_tilt_deg"] < MAX_TILT_DEG, t
 
+    def test_the_hip_step_test_on_the_hanging_robot(self, tmp_path):
+        """--hip-steps (HANDOFF log 2026-12-09 (g)): hanging, each hip joint steps out
+        and back twice, the rest held; every motor_states message is recorded with the
+        commands. The sim's ideal PD is the reference a robot run is compared with: each
+        step is reached and held, nothing else moves much."""
+        out_file = tmp_path / "steps.npz"
+        with service(start="straight", gantry=True, auto_enable=False):
+            out = finish(startup("--pose", "stand", "--ramp", "1.0", "--hip-steps", "0.03",
+                                 "--hip-steps-out", str(out_file)), timeout_s=40.0)
+        assert "[steps] hip_left +0.030 rad and back" in out
+        assert "[steps] hip_right -0.030 rad and back" in out
+        d = np.load(out_file)
+        wire = [str(j) for j in d["wire_joints"]]
+        st_t, pos = d["st_t"], d["pos"]
+        assert len(st_t) > 150 * (d["plan_t_off"][-1] + dodo_startup.HIP_STEP_OFF_S)
+        assert len(d["plan_joint"]) == 4 * dodo_startup.HIP_STEP_REPEATS
+        for t_on, t_off, j, off in zip(d["plan_t_on"], d["plan_t_off"], d["plan_joint"],
+                                       d["plan_offset"]):
+            i = wire.index(str(j))
+            before = pos[np.argmin(np.abs(st_t - (t_on - 0.05))), i]
+            held = pos[np.argmin(np.abs(st_t - (t_off - 0.05))), i]
+            back = pos[np.argmin(np.abs(st_t - (t_off + dodo_startup.HIP_STEP_OFF_S - 0.05))), i]
+            assert held - before == pytest.approx(off, abs=0.006), (j, t_on)
+            assert back - before == pytest.approx(0.0, abs=0.006), (j, t_off)
+
     def test_pose_adjustments_reach_the_service(self):
         """--legs-back / --squat / --stance on the command line: in the air, the service
         holds adjust_pose(home). In the air: it checks the flags, not a stand."""
