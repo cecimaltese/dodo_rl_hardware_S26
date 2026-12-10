@@ -28,7 +28,7 @@ git clone git@github.com:cecimaltese/dodo_rl_hardware_S26.git && cd dodo_rl_hard
 git clone -b measured-mass-com https://github.com/victor-hucklenbroich/dodo_assets.git \
     ../dodo_assets                                    # the robot model
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python >= 3.10
-.venv/bin/python -m pytest   # 370 passed, 2 skipped, 1 xfailed (2026-12-10)
+.venv/bin/python -m pytest   # 377 passed, 2 skipped, 1 xfailed (2026-12-10)
                              # (3 more skips without dodo_rl next to the repo)
 ```
 Then read §2. A Claude session's local memory doesn't travel between machines; this file
@@ -273,6 +273,35 @@ behind the CAD's (log 2026-12-04).
 ---
 
 ## 4. Log (newest first)
+
+### 2026-12-10 (e) — `tools/replay.py`: a recorded policy run in the MuJoCo viewer (run_1210_step.npz)
+- **User:** visualize `run_1210_step.npz` in MuJoCo.
+- **Built `tools/replay.py`:** plays a `run_policy --record` .npz back in the viewer, no
+  physics: the measured joint angles (wire order) into the meshed view model, the body
+  tilted by the IMU's fused quaternion (roll/pitch only; `--keep-yaw`), its lowest
+  collision box on a floor (`--no-floor`: base at the origin; no odometry, so it never
+  moves sideways or forward). The policy's raw target (default + scale x action, mapped
+  from the policy order by name) is a translucent orange ghost of the legs (the base is
+  left out: it shares the pose). Overlay: time, command, tilt, per joint angle/target/
+  speed/torque, `!` over 4.5 rad/s, `E-STOP` over the trip limit. Keys: Space pause,
+  Right/Left +/-1 s (paused: one step), Up/Down speed 1/16..4, Home start, End ghost.
+  `--start/--end/--speed/--loop`; `--summary` prints the command segments and each
+  joint's peak speed/torque with their times, without a viewer. During a `--takeover`
+  the ghost is the policy's wish, not the blended target that was sent.
+- `visualize_hardware.build_view_model(floor=True)` adds the checkered floor, a
+  directional light with shadows (shadow map 8192: no acne). Default off, so
+  `visualize_hardware.py` is unchanged; the box-hiding check now compares ints (an
+  enum `in` tuple compare had hidden the meshes too; caught by the render check).
+- **run_1210_step.npz (summary):** 35.0 s, no e-stop: stand 0-5 s, wz 0.15 (stepping)
+  5-25 s, stand 25-35 s. Peaks all at ~10 s: knee_R 4.26 rad/s, knee_L 3.74, thigh_R
+  3.66, hips 3.3/3.2 (trip 5.4); torque <= 5.4 Nm. Largest tilt 10.9 deg at 7.86 s
+  (10.3 right-down); at the end +2.7 nose-down. Measured vs target up to 0.11 rad at 10 s.
+- **Tests (`test_replay.py`):** a synthetic run written by run_policy's own `Recorder`:
+  targets mapped policy -> wire, the summary's segments/peaks, the floor (lowest box at
+  z = 0, ghost shares the base), the playback clock and every key, the overlay marks,
+  the viewer loop with a fake viewer (ghost legs tinted, base invisible, End hides it),
+  meshes visible with and without the floor. Mutations caught: the old enum compare,
+  the ghost's base tinted. Suite: 377 passed, 2 skipped, 1 xfailed.
 
 ### 2026-12-10 (d) — more park current didn't help: the left knee's encoder stops updating at the start of the park
 - **User:** ran `home` with the park current at 2.0 A (15:13), then set 3.0 A (15:16).

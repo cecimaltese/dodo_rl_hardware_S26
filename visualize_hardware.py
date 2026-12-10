@@ -81,14 +81,15 @@ LABELS = {"hip_left": "hip_L", "hip_right": "hip_R",
 
 
 def build_view_model(urdf_path=URDF_PATH, boxes: bool = False,
-                     free_base: bool = True) -> mujoco.MjModel:
+                     free_base: bool = True, floor: bool = False) -> mujoco.MjModel:
     """The URDF with its STL meshes, for looking at. MuJoCo drops a URDF's visual
     meshes unless told otherwise at parse time, so the URDF is parsed from memory with
     discardvisual="false" and the meshes passed as assets; the file itself (and the
     physics models sim_env/sim_service build from it) are untouched. The collision
     boxes move to a hidden geom group unless `boxes` (toggle in the viewer: 3).
     `free_base` gives `body` a free joint, so the IMU can tilt it (MuJoCo's URDF
-    import welds the root to the world)."""
+    import welds the root to the world). `floor` adds a checkered plane at z = 0 to
+    look at, with no contacts (tools/replay.py stands the robot on it)."""
     urdf_path = assets.require(urdf_path)
     text = urdf_path.read_text()
     tag = '<compiler fusestatic="false" />'
@@ -100,10 +101,27 @@ def build_view_model(urdf_path=URDF_PATH, boxes: bool = False,
     spec = mujoco.MjSpec.from_string(text, assets=mesh_files)
     if free_base:
         spec.body("body").add_freejoint()
+    if floor:
+        spec.add_texture(name="floor_grid", type=mujoco.mjtTexture.mjTEXTURE_2D,
+                         builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER,
+                         mark=mujoco.mjtMark.mjMARK_EDGE, rgb1=[0.22, 0.25, 0.3],
+                         rgb2=[0.17, 0.2, 0.24], markrgb=[0.45, 0.48, 0.52],
+                         width=300, height=300)
+        mat = spec.add_material(name="floor_grid", texrepeat=[10, 10], texuniform=True,
+                                reflectance=0.05)
+        mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "floor_grid"
+        spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE,
+                                size=[0, 0, 0.05], material="floor_grid",
+                                contype=0, conaffinity=0)
+        spec.worldbody.add_light(name="sun", pos=[0, 0, 3], dir=[0.3, 0.2, -1],
+                                 diffuse=[0.6, 0.6, 0.6], castshadow=True,
+                                 type=mujoco.mjtLightType.mjLIGHT_DIRECTIONAL)
+        spec.visual.quality.shadowsize = 8192     # no shadow acne on the body box
     model = spec.compile()
     if not boxes:
         for g in range(model.ngeom):
-            if model.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH:
+            if int(model.geom_type[g]) not in (int(mujoco.mjtGeom.mjGEOM_MESH),
+                                               int(mujoco.mjtGeom.mjGEOM_PLANE)):
                 model.geom_group[g] = HIDDEN_GROUP
     return model
 
