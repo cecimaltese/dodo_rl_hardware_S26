@@ -539,7 +539,7 @@ behind the CAD's (log 2026-12-04).
   falls once the flex is in: 25–150 Nm/rad: 9 falls standing, 33–44 per 4 s stepping or
   walking; 60–150: 6 / 10–28; rigid with the hips 0–16 ms late + friction: 2 / 0–2;
   rigid with the IMU 0/20 ms late: 1 / 0–5.
-- **Retrain** (unitree_rl_mjlab `a842169`, local): `get_spec(flex=True)` adds a passive
+- **Retrain** (unitree_rl_mjlab `a842169`, pushed to the fork 2026-12-10 with `58e13f3`): `get_spec(flex=True)` adds a passive
   `flex_<joint>` hinge after each hip joint (Dodo-Flat randomizes it 25–150 Nm/rad,
   0.1–0.4 Nm·s/rad); every joint-reading term held to the eight driven joints
   (`ACTUATED_JOINTS`), so the contract is unchanged (35 observations, 8 actions); hips

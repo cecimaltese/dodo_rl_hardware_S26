@@ -969,6 +969,9 @@ class MotorService:
         self._fault_logged: Dict[str, str] = {}   # disabled-time faults, logged once
         self._homing: Optional[_Homing] = None    # the last ctl `home` (its report stays)
 
+        # Bind control before opening CAN, including when a legacy daemon is running.
+        self.ctl = ipc.CtlServer()
+
         # ── Damiao: one controller/socket ─────────────────────────
         self.dm_controller: Optional[DaMiaoController] = None
         self.dm_joints: List[DamiaoJoint] = []
@@ -1028,7 +1031,6 @@ class MotorService:
         # ── ZMQ endpoints (service side binds; see dodo_ipc docstring) ──
         self.state_pub = ipc.Publisher(ipc.TOPIC_MOTOR_STATES)
         self.cmd_sub = ipc.Subscriber(ipc.TOPIC_MOTOR_COMMANDS, conflate=True)
-        self.ctl = ipc.CtlServer()
         self._ctl_handlers = {
             "status": self._ctl_status,
             "enable": self._ctl_enable,
@@ -1844,6 +1846,8 @@ class MotorService:
             while not self._stop.is_set():
                 # 1) rare ops (never blocks)
                 self.ctl.poll_once(self._ctl_handlers)
+                if self._stop.is_set():
+                    break
                 # 2) newest command only
                 cmd = self.cmd_sub.latest()
                 if cmd is not None:
@@ -1925,16 +1929,42 @@ def main():
                     help="comma-separated joint names for a bench subset, "
                          "e.g. hip_left,lower_leg_left")
     ap.add_argument("--log-level", default="INFO")
-    args = ap.parse_args()
+    ap.add_argument("--native-policy", metavar="MODEL.onnx",
+                    help="prepare this C++ policy after calibration; start it with ctl native_start")
+    ap.add_argument("--native-binary", metavar="PATH", help="override native/build/dodo_policy")
+    ap.add_argument("--pose", metavar="KEYFRAME",
+                    help="start pose for --native-policy (default: policy pose)")
+    args, native_args = ap.parse_known_args()
+    if not args.native_policy and native_args:
+        ap.error("unrecognized arguments: " + " ".join(native_args))
+    if not args.native_policy and (args.native_binary or args.pose):
+        ap.error("--native-binary and --pose require --native-policy")
+    if args.native_policy and (args.bustype != BUSTYPE or args.only):
+        ap.error("--native-policy requires the full SocketCAN fleet")
 
     logging.basicConfig(level=args.log_level.upper(),
                         format="%(asctime)s %(name)s %(levelname)s: %(message)s")
     only = [s.strip() for s in args.only.split(",")] if args.only else None
-    svc = MotorService(dm_channel=args.dm_channel, od_channel=args.od_channel,
-                       bustype=args.bustype, rate_hz=args.rate,
-                       move_duration=args.move_duration, only=only,
-                       gain_scale=args.gain_scale)
-    svc.run()
+    from native_runtime import DEFAULT_BINARY, NativeHandoff, motor_owner
+
+    with motor_owner(args.bustype) as owner:
+        handoff = (NativeHandoff(args.native_binary or DEFAULT_BINARY, args.native_policy,
+                                 native_args, args.pose) if args.native_policy else None)
+        svc = MotorService(dm_channel=args.dm_channel, od_channel=args.od_channel,
+                           bustype=args.bustype, rate_hz=args.rate,
+                           move_duration=args.move_duration, only=only,
+                           gain_scale=args.gain_scale)
+        if handoff:
+            def native_start(_args):
+                handoff.prepare(svc)
+                svc._stop.set()
+                return {"starting_native_policy": args.native_policy}
+
+            svc._ctl_handlers["native_start"] = native_start
+            log.info("native policy ready. Home the disabled fleet, then ctl native_start.")
+        svc.run()
+        if handoff and handoff.config is not None:
+            handoff.exec(owner)
 
 
 if __name__ == "__main__":

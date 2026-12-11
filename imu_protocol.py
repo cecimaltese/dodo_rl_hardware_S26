@@ -327,7 +327,7 @@ def open_imu(port: str, baud: Optional[int] = None, settle: float = 2.0):
     err = None
     for b in ([baud] if baud else BAUD_CANDIDATES):
         try:
-            ser = serial.Serial(port, b, timeout=0.5)
+            ser = serial.Serial(port, b, timeout=0.5, exclusive=True)
         except Exception as e:            # wrong port / already open elsewhere
             if getattr(e, "errno", None) == errno.EACCES or isinstance(e, PermissionError):
                 # Not "no response": this shell may not open the port at all. Say so,

@@ -50,6 +50,11 @@ decisions behind it.
 > run in `tools/sim2sim.py` (*Bring-up* step 8). A gantry stops the robot falling; it
 > does not stop it breaking.
 
+## Native hardware policy runtime
+
+The C++ runtime reads the IMU and both CAN buses directly and runs the ONNX policy
+in the same process. See the [build, replay, and gantry instructions](native/README.md).
+
 ## Architecture
 
 Every box is its own process, and they talk over ZMQ. `sim_service.py` publishes the same

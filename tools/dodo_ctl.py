@@ -34,6 +34,7 @@ dodo_ctl.py — send ctl commands to the motor service (real or sim).
     python3 tools/dodo_ctl.py set_zero        # old name for calibrate --pose straight
     python3 tools/dodo_ctl.py estop_reset     # clears the latch; motors stay
                                               # disabled until you 'enable'
+    python3 tools/dodo_ctl.py native_start    # native policy prepared by motor_service
     python3 tools/dodo_ctl.py reset           # sim_service only: re-pose robot
     python3 tools/dodo_ctl.py gantry --arg lower=0.03   # sim_service --gantry only:
     python3 tools/dodo_ctl.py gantry --arg release=true #   pay out rope / let go
@@ -54,7 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import dodo_ipc as ipc  # noqa: E402
 
 KNOWN = ["status", "odrive_calibrate", "calibrate", "home", "enable", "disable", "gains",
-         "set_zero", "estop_reset", "reset", "gantry"]
+         "set_zero", "estop_reset", "native_start", "reset", "gantry"]
 
 
 def parse_arg(text: str):
